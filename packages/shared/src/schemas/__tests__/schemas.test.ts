@@ -1,0 +1,228 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AgentRunSchema,
+  AppSettingsSchema,
+  DailyBriefingSchema,
+  ManualIngestRequestSchema,
+  NormalizedSessionSegmentSchema,
+  UpdateDraftCardRequestSchema,
+  WikiFrontmatterSchema,
+  WikiPathSchema,
+  WikiSlugSchema,
+} from '../../index.js';
+
+describe('@devbrain/shared schemas', () => {
+  describe('NormalizedSessionSegmentSchema', () => {
+    it('accepts a valid normalized session segment', () => {
+      const parsed = NormalizedSessionSegmentSchema.parse({
+        source: 'codex',
+        externalSessionId: 'sess-001',
+        seq: 0,
+        contentHash: 'sha256:abc123',
+        projectName: 'dev-brain',
+        capturedAt: '2026-12-03T12:00:00.000Z',
+        messages: [
+          {
+            role: 'user',
+            content: 'How should we handle idempotent ingestion?',
+            timestamp: '2026-12-03T11:59:00.000Z',
+          },
+          {
+            role: 'assistant',
+            content: 'Use a composite unique key on source, session id, and hash.',
+          },
+        ],
+        redactionMeta: {
+          totalHits: 1,
+          ruleCounts: { api_key: 1 },
+        },
+      });
+
+      expect(parsed.source).toBe('codex');
+      expect(parsed.messages).toHaveLength(2);
+    });
+
+    it('rejects empty messages and invalid source', () => {
+      const emptyMessages = NormalizedSessionSegmentSchema.safeParse({
+        source: 'gemini',
+        externalSessionId: 'sess-002',
+        seq: 1,
+        contentHash: 'hash',
+        capturedAt: '2026-12-03T12:00:00.000Z',
+        messages: [],
+        redactionMeta: { totalHits: 0, ruleCounts: {} },
+      });
+      expect(emptyMessages.success).toBe(false);
+
+      const invalidSource = NormalizedSessionSegmentSchema.safeParse({
+        source: 'cursor',
+        externalSessionId: 'sess-002',
+        seq: 1,
+        contentHash: 'hash',
+        capturedAt: '2026-12-03T12:00:00.000Z',
+        messages: [{ role: 'user', content: 'hi' }],
+        redactionMeta: { totalHits: 0, ruleCounts: {} },
+      });
+      expect(invalidSource.success).toBe(false);
+    });
+  });
+
+  describe('ManualIngestRequestSchema', () => {
+    it('accepts url-only and text-only payloads', () => {
+      const urlOnly = ManualIngestRequestSchema.parse({
+        url: 'https://example.com/article',
+      });
+      expect(urlOnly.tags).toEqual([]);
+
+      const textOnly = ManualIngestRequestSchema.parse({
+        text: 'Redis distributed lock notes',
+        tags: ['redis', 'distributed'],
+      });
+      expect(textOnly.tags).toEqual(['redis', 'distributed']);
+    });
+
+    it('rejects missing both url and text, and non-http(s) URLs', () => {
+      expect(ManualIngestRequestSchema.safeParse({}).success).toBe(false);
+      expect(
+        ManualIngestRequestSchema.safeParse({ url: 'javascript:alert(1)' }).success,
+      ).toBe(false);
+      expect(
+        ManualIngestRequestSchema.safeParse({ url: 'ftp://files.example.com/a.txt' })
+          .success,
+      ).toBe(false);
+    });
+  });
+
+  describe('DailyBriefingSchema & UpdateDraftCardRequestSchema', () => {
+    it('validates YYYY-MM-DD briefingDate', () => {
+      const ok = DailyBriefingSchema.safeParse({
+        id: 'brief-1',
+        userId: 'local',
+        briefingDate: '2026-12-03',
+        status: 'ready_for_review',
+        overview: 'Summary of the day',
+        notifiedAt: null,
+        createdAt: '2026-12-03T10:30:00.000Z',
+        updatedAt: '2026-12-03T10:30:00.000Z',
+      });
+      expect(ok.success).toBe(true);
+
+      const badDate = DailyBriefingSchema.safeParse({
+        id: 'brief-1',
+        userId: 'local',
+        briefingDate: '2026/12/03',
+        status: 'ready_for_review',
+        overview: null,
+        notifiedAt: null,
+        createdAt: '2026-12-03T10:30:00.000Z',
+        updatedAt: '2026-12-03T10:30:00.000Z',
+      });
+      expect(badDate.success).toBe(false);
+    });
+
+    it('rejects compiled reviewStatus in UpdateDraftCardRequestSchema', () => {
+      expect(
+        UpdateDraftCardRequestSchema.safeParse({ reviewStatus: 'approved' }).success,
+      ).toBe(true);
+      expect(
+        UpdateDraftCardRequestSchema.safeParse({ reviewStatus: 'compiled' }).success,
+      ).toBe(false);
+    });
+  });
+
+  describe('Wiki schemas', () => {
+    it('accepts valid slugs and paths and rejects unsafe or reserved ones', () => {
+      expect(WikiSlugSchema.safeParse('redis-lock').success).toBe(true);
+      expect(WikiSlugSchema.safeParse('Redis Lock').success).toBe(false);
+      expect(WikiSlugSchema.safeParse('redis_lock').success).toBe(false);
+
+      expect(WikiPathSchema.safeParse('career/redis-lock.md').success).toBe(true);
+      expect(WikiPathSchema.safeParse('knowledge/nodejs-event-loop.md').success).toBe(
+        true,
+      );
+
+      expect(WikiPathSchema.safeParse('../etc/passwd').success).toBe(false);
+      expect(WikiPathSchema.safeParse('index.md').success).toBe(false);
+      expect(WikiPathSchema.safeParse('log.md').success).toBe(false);
+      expect(WikiPathSchema.safeParse('career/Redis Lock.md').success).toBe(false);
+      expect(WikiPathSchema.safeParse('other/redis-lock.md').success).toBe(false);
+    });
+
+    it('requires summary and valid dates in WikiFrontmatterSchema', () => {
+      const valid = WikiFrontmatterSchema.safeParse({
+        id: 'redis-lock',
+        title: 'Distributed Redis Lock Tradeoffs',
+        summary: 'Compares SET NX EX with Redlock for single-region services.',
+        category: 'knowledge',
+        tags: ['redis'],
+        created_at: '2026-12-03',
+        updated_at: '2026-12-03',
+        sources: ['briefing-2026-12-03'],
+      });
+      expect(valid.success).toBe(true);
+
+      const missingSummary = WikiFrontmatterSchema.safeParse({
+        id: 'redis-lock',
+        title: 'Distributed Redis Lock Tradeoffs',
+        category: 'knowledge',
+        tags: ['redis'],
+        created_at: '2026-12-03',
+        updated_at: '2026-12-03',
+        sources: [],
+      });
+      expect(missingSummary.success).toBe(false);
+
+      const invalidDate = WikiFrontmatterSchema.safeParse({
+        id: 'redis-lock',
+        title: 'Distributed Redis Lock Tradeoffs',
+        summary: 'Summary',
+        category: 'knowledge',
+        tags: [],
+        created_at: '12-03-2026',
+        updated_at: '2026-12-03',
+        sources: [],
+      });
+      expect(invalidDate.success).toBe(false);
+    });
+  });
+
+  describe('AgentRunSchema & AppSettingsSchema', () => {
+    it('validates AgentRunSchema and populates AppSettingsSchema defaults', () => {
+      const run = AgentRunSchema.parse({
+        id: 'run-1',
+        userId: 'local',
+        runType: 'distill',
+        targetId: '2026-12-03',
+        status: 'succeeded',
+        modelSummary: 'gpt-4o-mini / gpt-4o',
+        totalInputTokens: 1200,
+        totalOutputTokens: 350,
+        durationMs: 2400,
+        errorMessage: null,
+        createdAt: '2026-12-03T10:30:00.000Z',
+        finishedAt: '2026-12-03T10:30:02.400Z',
+      });
+      expect(run.runType).toBe('distill');
+
+      const settings = AppSettingsSchema.parse({
+        schedule: {},
+        notifier: {},
+        gitRemote: {},
+      });
+      expect(settings.schedule).toEqual({
+        distillCron: '30 18 * * *',
+        reminderCron: '0 22 * * *',
+        timezone: 'Asia/Shanghai',
+      });
+      expect(settings.notifier).toEqual({
+        type: 'none',
+        enabled: false,
+      });
+      expect(settings.gitRemote).toEqual({
+        enabled: false,
+        branch: 'main',
+        autoPush: false,
+      });
+    });
+  });
+});
