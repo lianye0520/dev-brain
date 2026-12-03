@@ -7,7 +7,9 @@
 ## 文档入口
 
 - [产品设计文档（初稿）](./docs/superpowers/specs/2026-12-03-dev-brain-design.md)
+- [v1 MVP 架构与技术设计文档](./docs/superpowers/specs/2026-12-03-dev-brain-v1-mvp-design.md)
+- [v1 MVP 分阶段实施计划](./docs/superpowers/plans/2026-12-03-dev-brain-v1-mvp-plan.md)
 
 ## 当前状态
 
-项目已完成初期产品构思与路线定位（开源内核 + 自部署优先 + 预留云托管扩展），尚未开始编写代码。下一步将在本仓库中继续细化 v1 MVP 范围、技术栈选型与 LLM-Wiki 规范。
+项目已完成 v1 MVP 架构设计与分阶段实施计划（全栈 TypeScript Monorepo + Vercel AI SDK 手写编排 + 本机优先、Docker 无缝上云），准备进入 Phase 0 开发。
