@@ -1,3 +1,7 @@
+/**
+ * @devbrain/shared 契约单元测试。
+ * 重点验证合法输入解析、默认值填充以及各安全/状态机边界护栏是否按预期拦截非法数据。
+ */
 import { describe, expect, it } from 'vitest';
 import {
   AgentRunSchema,
@@ -43,6 +47,7 @@ describe('@devbrain/shared schemas', () => {
     });
 
     it('rejects empty messages and invalid source', () => {
+      // 空消息列表和未支持的 source 来源都应被拦截
       const emptyMessages = NormalizedSessionSegmentSchema.safeParse({
         source: 'gemini',
         externalSessionId: 'sess-002',
@@ -82,6 +87,7 @@ describe('@devbrain/shared schemas', () => {
     });
 
     it('rejects missing both url and text, and non-http(s) URLs', () => {
+      // 防止空提交以及 javascript:/ftp: 等非 HTTP 协议注入
       expect(ManualIngestRequestSchema.safeParse({}).success).toBe(false);
       expect(
         ManualIngestRequestSchema.safeParse({ url: 'javascript:alert(1)' }).success,
@@ -121,6 +127,7 @@ describe('@devbrain/shared schemas', () => {
     });
 
     it('rejects compiled reviewStatus in UpdateDraftCardRequestSchema', () => {
+      // 前端接口不允许直接把卡片改为 compiled，必须走后端编译流水线
       expect(
         UpdateDraftCardRequestSchema.safeParse({ reviewStatus: 'approved' }).success,
       ).toBe(true);
@@ -141,6 +148,7 @@ describe('@devbrain/shared schemas', () => {
         true,
       );
 
+      // 拦截目录穿越、保留的系统索引文件与非法板块路径
       expect(WikiPathSchema.safeParse('../etc/passwd').success).toBe(false);
       expect(WikiPathSchema.safeParse('index.md').success).toBe(false);
       expect(WikiPathSchema.safeParse('log.md').success).toBe(false);
@@ -161,6 +169,7 @@ describe('@devbrain/shared schemas', () => {
       });
       expect(valid.success).toBe(true);
 
+      // summary 是重建 index.md 的必填摘要字段
       const missingSummary = WikiFrontmatterSchema.safeParse({
         id: 'redis-lock',
         title: 'Distributed Redis Lock Tradeoffs',
@@ -204,6 +213,7 @@ describe('@devbrain/shared schemas', () => {
       });
       expect(run.runType).toBe('distill');
 
+      // 验证缺省配置会自动填充 18:30 蒸馏、22:00 推送等默认值
       const settings = AppSettingsSchema.parse({
         schedule: {},
         notifier: {},

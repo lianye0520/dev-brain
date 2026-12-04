@@ -1,11 +1,22 @@
+/**
+ * Agent 运行可观测性契约（Run & Step Trace）。
+ * 记录每次后台蒸馏流水线（distill）与 Wiki 编译循环（wiki_compile）的
+ * 分步执行状态、Tool Call 明细、耗时与 Token 消耗，用于在 Web 端排查效果和成本。
+ */
 import { z } from 'zod';
 
+/** Agent 任务类型：distill 为每日会话蒸馏流水线，wiki_compile 为入库编译循环 */
 export const AgentRunTypeSchema = z.enum(['distill', 'wiki_compile']);
 export type AgentRunType = z.infer<typeof AgentRunTypeSchema>;
 
+/** 单次 Agent 运行的整体状态 */
 export const AgentRunStatusSchema = z.enum(['running', 'succeeded', 'failed']);
 export type AgentRunStatus = z.infer<typeof AgentRunStatusSchema>;
 
+/**
+ * 单次 Run 内的单个步骤或 Tool Call 记录。
+ * inputSummary / outputSummary 只保留脱敏摘要，便于直观排错且避免存储过大上下文。
+ */
 export const AgentRunStepSchema = z.object({
   id: z.string().min(1),
   runId: z.string().min(1),
@@ -22,6 +33,7 @@ export const AgentRunStepSchema = z.object({
 });
 export type AgentRunStep = z.infer<typeof AgentRunStepSchema>;
 
+/** 一次完整 Agent 任务的顶层追踪记录 */
 export const AgentRunSchema = z.object({
   id: z.string().min(1),
   userId: z.string().min(1),
