@@ -7,29 +7,45 @@
  * - /api/settings：系统调度、通知渠道与 Git 远端备份配置
  */
 import { Hono } from 'hono';
-import { ZodError } from 'zod';
+import { z, ZodError } from 'zod';
 import {
+  loadLlmConfig,
+  VercelAiLlmGateway,
+  type LlmGateway,
+} from '@devbrain/ai-core';
+import {
+  AgentRunTypeSchema,
   AppSettingsSchema,
   CardCategorySchema,
   CollectorHeartbeatSchema,
+  DateStringSchema,
   IngestSegmentsRequestSchema,
   ManualIngestRequestSchema,
+  SubmitReviewRequestSchema,
+  UpdateDraftCardRequestSchema,
   type RevertResult,
 } from '@devbrain/shared';
 import type { ServerConfig } from './config.js';
 import type { ServerRepository } from './db/repositories.js';
+import { HttpError } from './errors.js';
 import { createTokenAuthMiddleware } from './middleware/auth.js';
 import {
   ingestManualInput,
   ManualIngestFetchError,
 } from './services/manual-ingest.js';
+import { AgentOrchestrator } from './services/orchestrator.js';
 import type { WikiStore } from './wiki/wiki-store.js';
 
-/** createApp 依赖注入参数，便于单元测试直接传入临时库与 Mock fetch */
+const GenerateBriefingBodySchema = z.object({
+  date: DateStringSchema.optional(),
+});
+
+/** createApp 依赖注入参数，便于单元测试直接传入临时库、Mock LLM 网关与 Mock fetch */
 export interface AppDeps {
   config: ServerConfig;
   repo: ServerRepository;
   wikiStore: WikiStore;
+  llmGateway?: LlmGateway;
   fetcher?: typeof fetch;
 }
 
@@ -38,13 +54,16 @@ export interface AppDeps {
  */
 export function createApp(deps: AppDeps): Hono {
   const { config, repo, wikiStore, fetcher } = deps;
+  const gateway = deps.llmGateway ?? new VercelAiLlmGateway(loadLlmConfig());
+  const orchestrator = new AgentOrchestrator(repo, wikiStore, gateway);
+
   const app = new Hono();
   const userId = config.defaultUserId;
 
   const apiAuth = createTokenAuthMiddleware(config.apiToken);
   const webAuth = createTokenAuthMiddleware(config.webAccessToken);
 
-  // 统一异常处理：把 Zod 校验错误映射为 400，URL 提取失败映射为 422，其余返回结构化 500
+  // 统一异常处理：把 Zod 校验错误映射为 400，URL 提取失败映射为 422，业务异常按其状态码返回
   app.onError((err, c) => {
     if (err instanceof ZodError) {
       return c.json(
@@ -54,6 +73,9 @@ export function createApp(deps: AppDeps): Hono {
     }
     if (err instanceof ManualIngestFetchError) {
       return c.json({ error: err.message }, 422);
+    }
+    if (err instanceof HttpError) {
+      return c.json({ error: err.message }, err.statusCode);
     }
     return c.json(
       { error: err instanceof Error ? err.message : 'Internal server error' },
@@ -231,6 +253,92 @@ export function createApp(deps: AppDeps): Hono {
     const parsed = AppSettingsSchema.parse(body);
     const updated = repo.updateSettings(userId, parsed);
     return c.json(updated);
+  });
+
+  /**
+   * 触发每日简报蒸馏（按滚动水位线拉取未蒸馏段，生成并追加草稿卡片，成功后清空 raw_payload）。
+   */
+  app.post('/api/briefings/generate', webAuth, async (c) => {
+    const rawText = await c.req.text();
+    const body = rawText.trim() ? JSON.parse(rawText) : {};
+    const parsed = GenerateBriefingBodySchema.parse(body);
+    const result = await orchestrator.generateDailyBriefing(
+      userId,
+      parsed.date,
+    );
+    return c.json(result);
+  });
+
+  /** 获取最近一份每日简报（含所有草稿卡片） */
+  app.get('/api/briefings/latest', webAuth, (c) => {
+    const briefing = repo.getLatestBriefing(userId);
+    return c.json({ briefing });
+  });
+
+  /** 按自然日 YYYY-MM-DD 查询指定日期的简报 */
+  app.get('/api/briefings/:date', webAuth, (c) => {
+    const date = DateStringSchema.parse(c.req.param('date'));
+    const briefing = repo.getBriefingByDate(userId, date);
+    if (!briefing) {
+      return c.json({ error: `Briefing not found for date ${date}` }, 404);
+    }
+    return c.json({ briefing });
+  });
+
+  /**
+   * 编辑单张草稿卡片（修改分类、标题、正文、标签、补充 userNote 或切换审阅状态）。
+   * 若修改导致简报内再无 pending/approved 卡片，同步刷新简报为 completed。
+   */
+  app.patch('/api/cards/:id', webAuth, async (c) => {
+    const cardId = c.req.param('id');
+    const body = await c.req.json();
+    const parsed = UpdateDraftCardRequestSchema.parse(body);
+    const card = repo.updateDraftCard(userId, cardId, parsed);
+    const briefing = repo.refreshBriefingCompletionStatus(
+      userId,
+      card.briefingId,
+    );
+    return c.json({ card, briefing });
+  });
+
+  /**
+   * 批量提交某日简报审阅决策，并将所有 approved 卡片交给 WikiCompilerAgent 编译入库与提交 Git。
+   */
+  app.post('/api/briefings/:id/submit-review', webAuth, async (c) => {
+    const briefingId = c.req.param('id');
+    const rawText = await c.req.text();
+    const body = rawText.trim() ? JSON.parse(rawText) : {};
+    const parsed = SubmitReviewRequestSchema.parse(body);
+    const result = await orchestrator.submitBriefingReview(
+      userId,
+      briefingId,
+      parsed,
+    );
+    return c.json(result);
+  });
+
+  /** 列出近期 Agent 运行追踪记录（支持按 runType 过滤与 limit 限制） */
+  app.get('/api/runs', webAuth, (c) => {
+    const rawType = c.req.query('runType');
+    const runType = rawType ? AgentRunTypeSchema.parse(rawType) : undefined;
+    const rawLimit = c.req.query('limit');
+    const parsedLimit = rawLimit ? Number(rawLimit) : 30;
+    const limit = Number.isFinite(parsedLimit)
+      ? Math.min(100, Math.max(1, Math.trunc(parsedLimit)))
+      : 30;
+
+    const runs = repo.listAgentRuns(userId, { runType, limit });
+    return c.json({ runs });
+  });
+
+  /** 查看单次 Agent 运行详情（含全部有序步骤、Tool Call 与 Token 消耗明细） */
+  app.get('/api/runs/:id', webAuth, (c) => {
+    const runId = c.req.param('id');
+    const run = repo.getAgentRunById(userId, runId);
+    if (!run) {
+      return c.json({ error: 'Agent run not found' }, 404);
+    }
+    return c.json({ run });
   });
 
   return app;

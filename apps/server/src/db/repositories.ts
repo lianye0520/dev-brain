@@ -12,12 +12,18 @@ import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import {
   AppSettingsSchema,
   CollectorStatusSchema,
+  type AgentRun,
+  type AgentRunStatus,
+  type AgentRunStep,
+  type AgentRunType,
   type AppSettings,
   type BriefingStatus,
   type CardCategory,
+  type CardReviewDecision,
   type CardReviewStatus,
   type CollectorHeartbeat,
   type CollectorStatus,
+  type DailyBriefing,
   type DraftCard,
   type IngestSegmentsResponse,
   type NormalizedSessionSegment,
@@ -25,14 +31,20 @@ import {
   type SessionMessage,
   type SessionSource,
   type SourceRef,
+  type UpdateDraftCardRequest,
   type WikiCommitRecord,
 } from '@devbrain/shared';
+import type { TraceStepInput } from '@devbrain/ai-core';
+import { ConflictError, NotFoundError } from '../errors.js';
 import * as schema from './schema.js';
 import {
+  agentRuns,
+  agentRunSteps,
   appSettings,
   dailyBriefings,
   draftCards,
   rawSessionSegments,
+  sessionContexts,
   wikiCommits,
 } from './schema.js';
 
@@ -503,6 +515,508 @@ export class ServerRepository {
     return this.getSettings(userId);
   }
 
+  /** 读取一批会话对应的历史滚动压缩摘要（供跨批次/跨天续聊衔接上下文） */
+  getSessionContextsMap(
+    userId: string,
+    sessions: Array<{ source: SessionSource; externalSessionId: string }>,
+  ): Map<string, string> {
+    const result = new Map<string, string>();
+    if (sessions.length === 0) {
+      return result;
+    }
+
+    const rows = this.db
+      .select()
+      .from(sessionContexts)
+      .where(eq(sessionContexts.userId, userId))
+      .all();
+
+    const wantedKeys = new Set(
+      sessions.map((s) => `${s.source}::${s.externalSessionId}`),
+    );
+    for (const row of rows) {
+      const key = `${row.source}::${row.externalSessionId}`;
+      if (wantedKeys.has(key)) {
+        result.set(key, row.rollingSummary);
+      }
+    }
+    return result;
+  }
+
+  /** 新增或更新会话滚动压缩摘要 */
+  upsertSessionContext(input: {
+    userId: string;
+    source: SessionSource;
+    externalSessionId: string;
+    rollingSummary: string;
+    lastSeq: number;
+  }): void {
+    const now = new Date().toISOString();
+    this.db
+      .insert(sessionContexts)
+      .values({
+        id: crypto.randomUUID(),
+        userId: input.userId,
+        source: input.source,
+        externalSessionId: input.externalSessionId,
+        rollingSummary: input.rollingSummary,
+        lastSeq: input.lastSeq,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [
+          sessionContexts.userId,
+          sessionContexts.source,
+          sessionContexts.externalSessionId,
+        ],
+        set: {
+          rollingSummary: input.rollingSummary,
+          lastSeq: input.lastSeq,
+          updatedAt: now,
+        },
+      })
+      .run();
+  }
+
+  /** 按自然日查询简报并挂载其全部卡片 */
+  getBriefingByDate(
+    userId: string,
+    briefingDate: string,
+  ): DailyBriefing | null {
+    const row = this.db
+      .select()
+      .from(dailyBriefings)
+      .where(
+        and(
+          eq(dailyBriefings.userId, userId),
+          eq(dailyBriefings.briefingDate, briefingDate),
+        ),
+      )
+      .get();
+
+    if (!row) return null;
+    return this.hydrateBriefing(row);
+  }
+
+  /** 按 ID 查询简报并挂载其全部卡片 */
+  getBriefingById(userId: string, briefingId: string): DailyBriefing | null {
+    const row = this.db
+      .select()
+      .from(dailyBriefings)
+      .where(
+        and(
+          eq(dailyBriefings.userId, userId),
+          eq(dailyBriefings.id, briefingId),
+        ),
+      )
+      .get();
+
+    if (!row) return null;
+    return this.hydrateBriefing(row);
+  }
+
+  /** 获取最新日期的一份每日简报 */
+  getLatestBriefing(userId: string): DailyBriefing | null {
+    const row = this.db
+      .select()
+      .from(dailyBriefings)
+      .where(eq(dailyBriefings.userId, userId))
+      .orderBy(desc(dailyBriefings.briefingDate))
+      .limit(1)
+      .get();
+
+    if (!row) return null;
+    return this.hydrateBriefing(row);
+  }
+
+  /**
+   * 同日重跑蒸馏时向简报追加新卡片（绝不覆盖用户已审阅过的旧卡片）。
+   * 若简报原本已处于 completed 状态，有新卡片进来时自动重开为 ready_for_review 并清空 notified_at，
+   * 确保晚上兜底推送还能提醒用户处理新增条目。
+   */
+  appendCardsToBriefing(
+    userId: string,
+    briefingId: string,
+    cards: CreateDraftCardInput[],
+    overview: string,
+  ): DailyBriefing {
+    return this.db.transaction((tx) => {
+      const briefing = tx
+        .select()
+        .from(dailyBriefings)
+        .where(
+          and(
+            eq(dailyBriefings.userId, userId),
+            eq(dailyBriefings.id, briefingId),
+          ),
+        )
+        .get();
+
+      if (!briefing) {
+        throw new NotFoundError(`Briefing not found: ${briefingId}`);
+      }
+
+      const now = new Date().toISOString();
+      for (const card of cards) {
+        tx.insert(draftCards)
+          .values({
+            id: card.id ?? crypto.randomUUID(),
+            briefingId,
+            userId,
+            category: card.category,
+            title: card.title,
+            summary: card.summary,
+            contentMd: card.contentMd,
+            tagsJson: JSON.stringify(card.tags),
+            sourceRefsJson: JSON.stringify(card.sourceRefs),
+            redactionWarningsJson: JSON.stringify(
+              card.redactionWarnings ?? [],
+            ),
+            userNote: card.userNote ?? null,
+            reviewStatus: card.reviewStatus ?? 'pending',
+            createdAt: now,
+            updatedAt: now,
+          })
+          .run();
+      }
+
+      tx.update(dailyBriefings)
+        .set({
+          status: 'ready_for_review',
+          overview,
+          notifiedAt: null,
+          updatedAt: now,
+        })
+        .where(eq(dailyBriefings.id, briefingId))
+        .run();
+
+      const updatedRow = tx
+        .select()
+        .from(dailyBriefings)
+        .where(eq(dailyBriefings.id, briefingId))
+        .get()!;
+
+      const cardRows = tx
+        .select()
+        .from(draftCards)
+        .where(
+          and(
+            eq(draftCards.userId, userId),
+            eq(draftCards.briefingId, briefingId),
+          ),
+        )
+        .orderBy(asc(draftCards.createdAt))
+        .all();
+
+      return this.mapBriefingRow(
+        updatedRow,
+        cardRows.map((r) => this.mapDraftCardRow(r)),
+      );
+    });
+  }
+
+  /** 更新简报状态/概览/通知时间 */
+  updateBriefingStatus(
+    userId: string,
+    briefingId: string,
+    patch: {
+      status?: BriefingStatus;
+      overview?: string | null;
+      notifiedAt?: string | null;
+    },
+  ): DailyBriefing {
+    const now = new Date().toISOString();
+    const updated = this.db
+      .update(dailyBriefings)
+      .set({
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.overview !== undefined ? { overview: patch.overview } : {}),
+        ...(patch.notifiedAt !== undefined
+          ? { notifiedAt: patch.notifiedAt }
+          : {}),
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(dailyBriefings.userId, userId),
+          eq(dailyBriefings.id, briefingId),
+        ),
+      )
+      .returning()
+      .get();
+
+    if (!updated) {
+      throw new NotFoundError(`Briefing not found: ${briefingId}`);
+    }
+    return this.hydrateBriefing(updated);
+  }
+
+  /**
+   * 局部更新单张草稿卡片（标题、正文、分类、用户备注或待审状态）。
+   * 护栏：已经编译入库（compiled）的卡片禁止直接修改，需先回滚对应的 Wiki 提交后再编辑。
+   */
+  updateDraftCard(
+    userId: string,
+    cardId: string,
+    patch: UpdateDraftCardRequest,
+  ): DraftCard {
+    const existing = this.db
+      .select()
+      .from(draftCards)
+      .where(and(eq(draftCards.userId, userId), eq(draftCards.id, cardId)))
+      .get();
+
+    if (!existing) {
+      throw new NotFoundError(`Draft card not found: ${cardId}`);
+    }
+    if (existing.reviewStatus === 'compiled') {
+      throw new ConflictError(
+        'Cannot edit a card that has already been compiled into the Wiki; revert the commit first.',
+      );
+    }
+
+    const now = new Date().toISOString();
+    const updated = this.db
+      .update(draftCards)
+      .set({
+        ...(patch.category !== undefined ? { category: patch.category } : {}),
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.summary !== undefined ? { summary: patch.summary } : {}),
+        ...(patch.contentMd !== undefined
+          ? { contentMd: patch.contentMd }
+          : {}),
+        ...(patch.tags !== undefined
+          ? { tagsJson: JSON.stringify(patch.tags) }
+          : {}),
+        ...(patch.userNote !== undefined ? { userNote: patch.userNote } : {}),
+        ...(patch.reviewStatus !== undefined
+          ? { reviewStatus: patch.reviewStatus }
+          : {}),
+        updatedAt: now,
+      })
+      .where(and(eq(draftCards.userId, userId), eq(draftCards.id, cardId)))
+      .returning()
+      .get()!;
+
+    return this.mapDraftCardRow(updated);
+  }
+
+  /** 批量应用审阅提交时附带的单卡决策与备注 */
+  applyReviewDecisions(
+    userId: string,
+    briefingId: string,
+    decisions: CardReviewDecision[],
+  ): void {
+    if (decisions.length === 0) return;
+
+    this.db.transaction((tx) => {
+      const now = new Date().toISOString();
+      for (const decision of decisions) {
+        const card = tx
+          .select()
+          .from(draftCards)
+          .where(
+            and(
+              eq(draftCards.userId, userId),
+              eq(draftCards.briefingId, briefingId),
+              eq(draftCards.id, decision.cardId),
+            ),
+          )
+          .get();
+
+        if (!card) {
+          throw new NotFoundError(
+            `Draft card ${decision.cardId} not found in briefing ${briefingId}`,
+          );
+        }
+        if (card.reviewStatus === 'compiled') {
+          throw new ConflictError(
+            `Draft card ${decision.cardId} is already compiled`,
+          );
+        }
+
+        tx.update(draftCards)
+          .set({
+            reviewStatus: decision.reviewStatus,
+            ...(decision.userNote !== undefined
+              ? { userNote: decision.userNote }
+              : {}),
+            updatedAt: now,
+          })
+          .where(eq(draftCards.id, decision.cardId))
+          .run();
+      }
+    });
+  }
+
+  /** 将已成功写入 Wiki 并完成 Git Commit 的卡片流转为 compiled */
+  markCardsCompiled(userId: string, cardIds: string[]): void {
+    if (cardIds.length === 0) return;
+    const now = new Date().toISOString();
+    this.db
+      .update(draftCards)
+      .set({ reviewStatus: 'compiled', updatedAt: now })
+      .where(
+        and(eq(draftCards.userId, userId), inArray(draftCards.id, cardIds)),
+      )
+      .run();
+  }
+
+  /** 根据旗下卡片状态自动刷新简报是否已全部审阅完成 */
+  refreshBriefingCompletionStatus(
+    userId: string,
+    briefingId: string,
+  ): DailyBriefing {
+    const cards = this.listDraftCardsByBriefing(userId, briefingId);
+    const hasUnfinished = cards.some(
+      (c) => c.reviewStatus === 'pending' || c.reviewStatus === 'approved',
+    );
+    const nextStatus: BriefingStatus =
+      cards.length === 0
+        ? 'empty'
+        : hasUnfinished
+          ? 'ready_for_review'
+          : 'completed';
+
+    return this.updateBriefingStatus(userId, briefingId, { status: nextStatus });
+  }
+
+  /** 创建一条 Agent 运行追踪主记录 */
+  createAgentRun(input: {
+    userId: string;
+    runType: AgentRunType;
+    targetId: string | null;
+    modelSummary: string;
+  }): AgentRun {
+    const now = new Date().toISOString();
+    const row = {
+      id: crypto.randomUUID(),
+      userId: input.userId,
+      runType: input.runType,
+      targetId: input.targetId,
+      status: 'running',
+      modelSummary: input.modelSummary,
+      totalInputTokens: 0,
+      totalOutputTokens: 0,
+      durationMs: 0,
+      errorMessage: null,
+      createdAt: now,
+      finishedAt: null,
+    };
+
+    this.db.insert(agentRuns).values(row).run();
+    return this.mapAgentRunRow(row, []);
+  }
+
+  /** 追加一条 Agent 单步执行明细 */
+  appendAgentRunStep(
+    runId: string,
+    stepIndex: number,
+    step: TraceStepInput,
+  ): AgentRunStep {
+    const now = new Date().toISOString();
+    const row = {
+      id: crypto.randomUUID(),
+      runId,
+      stepIndex,
+      stepName: step.stepName,
+      toolName: step.toolName ?? null,
+      inputSummary: step.inputSummary,
+      outputSummary: step.outputSummary,
+      inputTokens: step.inputTokens,
+      outputTokens: step.outputTokens,
+      durationMs: step.durationMs,
+      status: step.status,
+      createdAt: now,
+    };
+
+    this.db.insert(agentRunSteps).values(row).run();
+    return this.mapAgentRunStepRow(row);
+  }
+
+  /** 结束 Agent 运行并回写状态、Token 总耗与耗时 */
+  finishAgentRun(
+    runId: string,
+    input: {
+      status: Exclude<AgentRunStatus, 'running'>;
+      totalInputTokens: number;
+      totalOutputTokens: number;
+      durationMs: number;
+      errorMessage?: string | null;
+    },
+  ): AgentRun {
+    const now = new Date().toISOString();
+    const updated = this.db
+      .update(agentRuns)
+      .set({
+        status: input.status,
+        totalInputTokens: input.totalInputTokens,
+        totalOutputTokens: input.totalOutputTokens,
+        durationMs: input.durationMs,
+        errorMessage: input.errorMessage ?? null,
+        finishedAt: now,
+      })
+      .where(eq(agentRuns.id, runId))
+      .returning()
+      .get();
+
+    if (!updated) {
+      throw new NotFoundError(`Agent run not found: ${runId}`);
+    }
+
+    const steps = this.db
+      .select()
+      .from(agentRunSteps)
+      .where(eq(agentRunSteps.runId, runId))
+      .orderBy(asc(agentRunSteps.stepIndex))
+      .all()
+      .map((s) => this.mapAgentRunStepRow(s));
+
+    return this.mapAgentRunRow(updated, steps);
+  }
+
+  /** 列出近期 Agent 运行记录（按时间倒序） */
+  listAgentRuns(
+    userId: string,
+    options: { limit?: number; runType?: AgentRunType } = {},
+  ): AgentRun[] {
+    const conditions = [eq(agentRuns.userId, userId)];
+    if (options.runType) {
+      conditions.push(eq(agentRuns.runType, options.runType));
+    }
+
+    const rows = this.db
+      .select()
+      .from(agentRuns)
+      .where(and(...conditions))
+      .orderBy(desc(agentRuns.createdAt))
+      .limit(options.limit ?? 30)
+      .all();
+
+    return rows.map((row) => this.mapAgentRunRow(row));
+  }
+
+  /** 获取单次 Agent 运行详情（含全部有序步骤明细） */
+  getAgentRunById(userId: string, runId: string): AgentRun | null {
+    const row = this.db
+      .select()
+      .from(agentRuns)
+      .where(and(eq(agentRuns.userId, userId), eq(agentRuns.id, runId)))
+      .get();
+
+    if (!row) return null;
+
+    const steps = this.db
+      .select()
+      .from(agentRunSteps)
+      .where(eq(agentRunSteps.runId, runId))
+      .orderBy(asc(agentRunSteps.stepIndex))
+      .all()
+      .map((s) => this.mapAgentRunStepRow(s));
+
+    return this.mapAgentRunRow(row, steps);
+  }
+
   /** 保存采集器心跳状态 */
   saveCollectorHeartbeat(
     userId: string,
@@ -582,6 +1096,70 @@ export class ServerRepository {
       collectorVersion: null,
       activeAdapters: [],
       queuedCount: 0,
+    };
+  }
+
+  private hydrateBriefing(
+    row: typeof dailyBriefings.$inferSelect,
+  ): DailyBriefing {
+    const cards = this.listDraftCardsByBriefing(row.userId, row.id);
+    return this.mapBriefingRow(row, cards);
+  }
+
+  private mapBriefingRow(
+    row: typeof dailyBriefings.$inferSelect,
+    cards?: DraftCard[],
+  ): DailyBriefing {
+    return {
+      id: row.id,
+      userId: row.userId,
+      briefingDate: row.briefingDate,
+      status: row.status as BriefingStatus,
+      overview: row.overview,
+      notifiedAt: row.notifiedAt,
+      cards,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  }
+
+  private mapAgentRunRow(
+    row: typeof agentRuns.$inferSelect,
+    steps?: AgentRunStep[],
+  ): AgentRun {
+    return {
+      id: row.id,
+      userId: row.userId,
+      runType: row.runType as AgentRunType,
+      targetId: row.targetId,
+      status: row.status as AgentRunStatus,
+      modelSummary: row.modelSummary,
+      totalInputTokens: row.totalInputTokens,
+      totalOutputTokens: row.totalOutputTokens,
+      durationMs: row.durationMs,
+      errorMessage: row.errorMessage,
+      steps,
+      createdAt: row.createdAt,
+      finishedAt: row.finishedAt,
+    };
+  }
+
+  private mapAgentRunStepRow(
+    row: typeof agentRunSteps.$inferSelect,
+  ): AgentRunStep {
+    return {
+      id: row.id,
+      runId: row.runId,
+      stepIndex: row.stepIndex,
+      stepName: row.stepName,
+      toolName: row.toolName,
+      inputSummary: row.inputSummary,
+      outputSummary: row.outputSummary,
+      inputTokens: row.inputTokens,
+      outputTokens: row.outputTokens,
+      durationMs: row.durationMs,
+      status: row.status as 'succeeded' | 'failed',
+      createdAt: row.createdAt,
     };
   }
 

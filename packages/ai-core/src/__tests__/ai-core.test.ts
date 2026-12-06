@@ -1,0 +1,574 @@
+/**
+ * @devbrain/ai-core 核心单元测试。
+ * 使用可编程的 MockLlmGateway 与内存版 WikiToolBackend，
+ * 重点验证：消息边界分块、降噪跳过高价模型、跨块滚动摘要传递、
+ * Wiki 编译多轮工具循环、工具报错自纠、以及最大步数/Token 预算保护阈值。
+ */
+import { describe, expect, it } from 'vitest';
+import type {
+  CardCategory,
+  WikiFrontmatter,
+  WikiPage,
+  WikiSearchHit,
+} from '@devbrain/shared';
+import {
+  chunkSessionSegments,
+  DistillationPipeline,
+  InMemoryTraceRecorder,
+  WikiCompilerAgent,
+  WikiCompilerBudgetError,
+  WikiCompilerMaxStepsError,
+  type GenerateStructuredParams,
+  type GenerateToolTurnParams,
+  type LlmGateway,
+  type TokenUsage,
+  type WikiToolBackend,
+} from '../index.js';
+import type { z } from 'zod';
+
+/** 内存版 Wiki 存储替身，用于纯逻辑测试 WikiCompilerAgent 循环 */
+class InMemoryWikiBackend implements WikiToolBackend {
+  public readonly pages = new Map<string, WikiPage>();
+
+  async readIndex(): Promise<string> {
+    if (this.pages.size === 0) {
+      return '# Index\n(empty)';
+    }
+    return [...this.pages.values()]
+      .map((p) => `- ${p.path}: ${p.frontmatter.title}`)
+      .join('\n');
+  }
+
+  async searchWiki(query: string, limit = 8): Promise<WikiSearchHit[]> {
+    const q = query.toLowerCase();
+    const hits: WikiSearchHit[] = [];
+    for (const p of this.pages.values()) {
+      if (
+        p.frontmatter.title.toLowerCase().includes(q) ||
+        p.contentMd.toLowerCase().includes(q)
+      ) {
+        hits.push({
+          path: p.path,
+          title: p.frontmatter.title,
+          category: p.frontmatter.category,
+          summary: p.frontmatter.summary,
+          snippet: p.contentMd.slice(0, 80),
+        });
+      }
+    }
+    return hits.slice(0, limit);
+  }
+
+  async readPage(pagePath: string): Promise<WikiPage | null> {
+    return this.pages.get(pagePath) ?? null;
+  }
+
+  async createPage(
+    category: CardCategory,
+    slug: string,
+    frontmatter: WikiFrontmatter,
+    contentMd: string,
+  ): Promise<WikiPage> {
+    const relPath = `${category}/${slug}.md` as WikiPage['path'];
+    if (this.pages.has(relPath)) {
+      throw new Error(`Wiki page already exists: ${relPath}`);
+    }
+    const page: WikiPage = { path: relPath, frontmatter, contentMd };
+    this.pages.set(relPath, page);
+    return page;
+  }
+
+  async updatePage(
+    pagePath: string,
+    frontmatter: WikiFrontmatter,
+    contentMd: string,
+  ): Promise<WikiPage> {
+    if (!this.pages.has(pagePath)) {
+      throw new Error(`Wiki page does not exist: ${pagePath}`);
+    }
+    const page: WikiPage = {
+      path: pagePath as WikiPage['path'],
+      frontmatter,
+      contentMd,
+    };
+    this.pages.set(pagePath, page);
+    return page;
+  }
+}
+
+/** 可脚本化的 Mock 大模型网关 */
+class MockLlmGateway implements LlmGateway {
+  public structuredCalls: Array<{ role: 'fast' | 'smart'; schemaName: string; prompt: string }> = [];
+  public toolTurnCalls: Array<{ turnIndex: number; messagesCount: number }> = [];
+
+  constructor(
+    private readonly handlers: {
+      onStructured?: (
+        params: GenerateStructuredParams<z.ZodTypeAny>,
+      ) => Promise<{ object: unknown; usage?: TokenUsage }>;
+      onToolTurn?: (
+        params: GenerateToolTurnParams,
+        turnIndex: number,
+      ) => Promise<{
+        text: string;
+        toolCalls: Array<{ toolCallId: string; toolName: string; args: unknown }>;
+        finishReason?: string;
+        usage?: TokenUsage;
+      }>;
+    },
+  ) {}
+
+  getModelSummary(): string {
+    return 'mock: fast=mock-fast, smart=mock-smart';
+  }
+
+  async generateStructured<TSchema extends z.ZodTypeAny>(
+    params: GenerateStructuredParams<TSchema>,
+  ): Promise<{ object: z.infer<TSchema>; usage: TokenUsage; modelId: string }> {
+    this.structuredCalls.push({
+      role: params.role,
+      schemaName: params.schemaName,
+      prompt: params.prompt,
+    });
+    if (!this.handlers.onStructured) {
+      throw new Error('Unexpected generateStructured call');
+    }
+    const res = await this.handlers.onStructured(params);
+    return {
+      object: params.schema.parse(res.object),
+      usage: res.usage ?? { inputTokens: 100, outputTokens: 50 },
+      modelId: params.role === 'fast' ? 'mock-fast' : 'mock-smart',
+    };
+  }
+
+  async generateToolTurn(params: GenerateToolTurnParams) {
+    const idx = this.toolTurnCalls.length;
+    this.toolTurnCalls.push({
+      turnIndex: idx,
+      messagesCount: params.messages.length,
+    });
+    if (!this.handlers.onToolTurn) {
+      throw new Error('Unexpected generateToolTurn call');
+    }
+    const res = await this.handlers.onToolTurn(params, idx);
+    return {
+      text: res.text,
+      toolCalls: res.toolCalls,
+      finishReason: res.finishReason ?? (res.toolCalls.length > 0 ? 'tool-calls' : 'stop'),
+      usage: res.usage ?? { inputTokens: 150, outputTokens: 80 },
+      modelId: params.role === 'fast' ? 'mock-fast' : 'mock-smart',
+    };
+  }
+}
+
+describe('@devbrain/ai-core', () => {
+  describe('chunkSessionSegments', () => {
+    it('splits long sessions along message boundaries while preserving chronological order', () => {
+      const chunks = chunkSessionSegments(
+        [
+          {
+            id: 'seg-2',
+            source: 'codex',
+            externalSessionId: 's1',
+            seq: 1,
+            projectName: 'dev-brain',
+            capturedAt: '2026-12-06T10:05:00.000Z',
+            messages: [
+              { role: 'user', content: 'B'.repeat(200) },
+              { role: 'assistant', content: 'C'.repeat(200) },
+            ],
+          },
+          {
+            id: 'seg-1',
+            source: 'codex',
+            externalSessionId: 's1',
+            seq: 0,
+            projectName: 'dev-brain',
+            capturedAt: '2026-12-06T10:00:00.000Z',
+            messages: [{ role: 'user', content: 'A'.repeat(200) }],
+          },
+        ],
+        120,
+      );
+
+      expect(chunks.length).toBeGreaterThanOrEqual(2);
+      expect(chunks[0]?.formattedTranscript).toContain('A');
+      expect(chunks[0]?.segmentIds).toEqual(['seg-1']);
+      expect(chunks[chunks.length - 1]?.formattedTranscript).toContain('C');
+    });
+  });
+
+  describe('DistillationPipeline', () => {
+    it('skips SMART_MODEL when all chunks are filtered out as noise', async () => {
+      const gateway = new MockLlmGateway({
+        onStructured: async () => ({
+          object: {
+            hasValue: false,
+            discardReason: '仅包含简单终端命令查询',
+            valuableHighlights: [],
+            updatedRollingSummary: '查询基础 shell 命令',
+          },
+          usage: { inputTokens: 80, outputTokens: 20 },
+        }),
+      });
+
+      const pipeline = new DistillationPipeline(gateway);
+      const trace = new InMemoryTraceRecorder();
+
+      const res = await pipeline.run({
+        briefingDate: '2026-12-06',
+        segments: [
+          {
+            id: 'seg-noise',
+            source: 'codex',
+            externalSessionId: 's-noise',
+            seq: 0,
+            projectName: null,
+            capturedAt: '2026-12-06T10:00:00.000Z',
+            messages: [{ role: 'user', content: 'ls 怎么按时间排序' }],
+          },
+        ],
+        trace,
+      });
+
+      expect(res.cards).toEqual([]);
+      expect(res.processedSegmentIds).toEqual(['seg-noise']);
+      // 只应调用过一次 FAST_MODEL 降噪，完全跳过 SMART_MODEL
+      expect(gateway.structuredCalls).toHaveLength(1);
+      expect(gateway.structuredCalls[0]?.role).toBe('fast');
+    });
+
+    it('runs multi-chunk triage with rolling summary and abstracts DraftCards with provenance & traces', async () => {
+      const triagePrompts: string[] = [];
+      let triageCount = 0;
+
+      const gateway = new MockLlmGateway({
+        onStructured: async (params) => {
+          if (params.schemaName === 'SessionChunkTriage') {
+            triagePrompts.push(params.prompt);
+            triageCount += 1;
+            return {
+              object: {
+                hasValue: true,
+                valuableHighlights: [
+                  {
+                    topic: `Redis 锁排查阶段 ${triageCount}`,
+                    categoryHint: 'knowledge',
+                    keyPoints: ['Lua 原子删锁', '续期防过期'],
+                    evidenceSummary: '排查高并发下锁误删问题并给出 Lua 方案',
+                  },
+                ],
+                updatedRollingSummary: `阶段${triageCount}摘要：已定位误删原因`,
+              },
+              usage: { inputTokens: 120, outputTokens: 40 },
+            };
+          }
+
+          return {
+            object: {
+              overview: '今天定位并解决了分布式锁在高并发下的安全释放问题。',
+              cards: [
+                {
+                  category: 'knowledge',
+                  title: 'Redis 分布式锁安全释放实践',
+                  summary: '使用唯一 token + Lua 原子脚本防止误删他人锁。',
+                  contentMd:
+                    '## 核心概念\n\n通过随机 value 标识持有者。\n\n## 关键细节与坑点\n\n释放前校验再删除必须保证原子性。',
+                  tags: ['redis', 'lock'],
+                  sourceSegmentIds: ['seg-a'],
+                  redactionWarnings: [],
+                },
+              ],
+            },
+            usage: { inputTokens: 200, outputTokens: 100 },
+          };
+        },
+      });
+
+      const pipeline = new DistillationPipeline(gateway, 90);
+      const trace = new InMemoryTraceRecorder();
+
+      const res = await pipeline.run({
+        briefingDate: '2026-12-06',
+        segments: [
+          {
+            id: 'seg-a',
+            source: 'gemini',
+            externalSessionId: 's-redis',
+            seq: 0,
+            projectName: 'checkout',
+            capturedAt: '2026-12-06T09:00:00.000Z',
+            messages: [{ role: 'user', content: 'A'.repeat(240) }],
+          },
+          {
+            id: 'seg-b',
+            source: 'gemini',
+            externalSessionId: 's-redis',
+            seq: 1,
+            projectName: 'checkout',
+            capturedAt: '2026-12-06T09:05:00.000Z',
+            messages: [{ role: 'assistant', content: 'B'.repeat(240) }],
+          },
+        ],
+        trace,
+      });
+
+      expect(triageCount).toBe(2);
+      // 验证第一块的更新摘要传给了第二块
+      expect(triagePrompts[1]).toContain('阶段1摘要：已定位误删原因');
+      expect(res.cards).toHaveLength(1);
+      expect(res.cards[0]?.sourceRefs.map((r) => r.segmentId)).toEqual(['seg-a']);
+      expect(res.updatedSessionSummaries[0]?.rollingSummary).toBe(
+        '阶段2摘要：已定位误删原因',
+      );
+      expect(res.totalUsage).toEqual({ inputTokens: 440, outputTokens: 180 });
+      expect(trace.getSteps().map((s) => s.stepName)).toEqual([
+        'distill.chunk',
+        'distill.triage',
+        'distill.triage',
+        'distill.abstract',
+      ]);
+    });
+  });
+
+  describe('WikiCompilerAgent', () => {
+    it('executes multi-step index/search/create/update loop and self-corrects tool validation errors', async () => {
+      const backend = new InMemoryWikiBackend();
+      await backend.createPage(
+        'knowledge',
+        'redis-lock',
+        {
+          id: 'redis-lock',
+          title: 'Redis 锁基础',
+          summary: 'SET NX EX 基础用法。',
+          category: 'knowledge',
+          tags: ['redis'],
+          created_at: '2026-12-01',
+          updated_at: '2026-12-01',
+          sources: ['briefing-2026-12-01'],
+        },
+        '## 基础\n\n使用 SET NX EX。',
+      );
+
+      let sawInvalidSlugError = false;
+
+      const gateway = new MockLlmGateway({
+        onToolTurn: async (params, turnIdx) => {
+          if (turnIdx === 0) {
+            return {
+              text: '',
+              toolCalls: [
+                { toolCallId: 'tc-1', toolName: 'read_index', args: {} },
+                {
+                  toolCallId: 'tc-2',
+                  toolName: 'search_wiki',
+                  args: { query: 'redis' },
+                },
+              ],
+            };
+          }
+
+          if (turnIdx === 1) {
+            return {
+              text: '',
+              toolCalls: [
+                {
+                  toolCallId: 'tc-3',
+                  toolName: 'read_page',
+                  args: { path: 'knowledge/redis-lock.md' },
+                },
+                // 故意传一个带空格的非法 slug，验证 Agent 循环把报错回传模型并自纠
+                {
+                  toolCallId: 'tc-4',
+                  toolName: 'create_page',
+                  args: {
+                    category: 'career',
+                    slug: 'Invalid Slug',
+                    frontmatter: {
+                      id: 'Invalid Slug',
+                      title: '网关优化',
+                      summary: 'P99 降低 40%',
+                      category: 'career',
+                      tags: ['gateway'],
+                      created_at: '2026-12-06',
+                      updated_at: '2026-12-06',
+                      sources: ['briefing-2026-12-06'],
+                    },
+                    contentMd: '## 成果\n\nP99 降 40%',
+                  },
+                },
+              ],
+            };
+          }
+
+          if (turnIdx === 2) {
+            const lastToolMsg = params.messages[params.messages.length - 1];
+            const serialized = JSON.stringify(lastToolMsg);
+            sawInvalidSlugError = serialized.includes('Invalid slug');
+
+            return {
+              text: '',
+              toolCalls: [
+                {
+                  toolCallId: 'tc-5',
+                  toolName: 'update_page',
+                  args: {
+                    path: 'knowledge/redis-lock.md',
+                    changeSummary: '补充 Lua 原子释放与 Watchdog 细节',
+                    frontmatter: {
+                      id: 'redis-lock',
+                      title: 'Redis 锁基础与高并发实践',
+                      summary: '包含 SET NX EX、Lua 释放与 Watchdog 续期。',
+                      category: 'knowledge',
+                      tags: ['redis', 'distributed'],
+                      created_at: '2026-12-01',
+                      updated_at: '2026-12-06',
+                      sources: ['briefing-2026-12-01', 'briefing-2026-12-06'],
+                    },
+                    contentMd:
+                      '## 基础\n\n使用 SET NX EX。\n\n## 进阶\n\n通过 Lua 脚本安全释放。',
+                  },
+                },
+                {
+                  toolCallId: 'tc-6',
+                  toolName: 'create_page',
+                  args: {
+                    category: 'career',
+                    slug: 'gateway-p99-optimization',
+                    frontmatter: {
+                      id: 'gateway-p99-optimization',
+                      title: '网关 P99 延迟优化',
+                      summary: '压测后接口 P99 降低 40%。',
+                      category: 'career',
+                      tags: ['gateway'],
+                      created_at: '2026-12-06',
+                      updated_at: '2026-12-06',
+                      sources: ['briefing-2026-12-06'],
+                    },
+                    contentMd: '## 结果与收获\n\n接口 P99 降低 40%。',
+                  },
+                },
+              ],
+            };
+          }
+
+          return {
+            text: '更新 Redis 锁词条并新增网关 P99 优化履历页',
+            toolCalls: [],
+          };
+        },
+      });
+
+      const agent = new WikiCompilerAgent(gateway);
+      const trace = new InMemoryTraceRecorder();
+
+      const result = await agent.compile({
+        cards: [
+          {
+            id: 'card-1',
+            category: 'knowledge',
+            title: 'Redis Lua 释放锁',
+            summary: '防止误删他人锁',
+            contentMd: '使用 Lua 脚本删锁',
+            tags: ['redis'],
+            userNote: null,
+            briefingDate: '2026-12-06',
+          },
+          {
+            id: 'card-2',
+            category: 'career',
+            title: '网关优化',
+            summary: '优化网关长尾延迟',
+            contentMd: '连接池复用',
+            tags: ['gateway'],
+            userNote: '压测后接口 P99 降低 40%',
+            briefingDate: '2026-12-06',
+          },
+        ],
+        backend,
+        trace,
+      });
+
+      expect(sawInvalidSlugError).toBe(true);
+      expect(result.commitSummary).toBe(
+        '更新 Redis 锁词条并新增网关 P99 优化履历页',
+      );
+      expect(result.mutatedPaths).toEqual([
+        'knowledge/redis-lock.md',
+        'career/gateway-p99-optimization.md',
+      ]);
+      expect(
+        trace.getSteps().some((s) => s.status === 'failed' && s.toolName === 'create_page'),
+      ).toBe(true);
+    });
+
+    it('throws WikiCompilerMaxStepsError when loop exceeds maxSteps', async () => {
+      const backend = new InMemoryWikiBackend();
+      const gateway = new MockLlmGateway({
+        onToolTurn: async (_params, idx) => ({
+          text: '',
+          toolCalls: [
+            { toolCallId: `loop-${idx}`, toolName: 'read_index', args: {} },
+          ],
+        }),
+      });
+
+      const agent = new WikiCompilerAgent(gateway, { maxSteps: 2 });
+      const trace = new InMemoryTraceRecorder();
+
+      await expect(
+        agent.compile({
+          cards: [
+            {
+              id: 'c1',
+              category: 'knowledge',
+              title: 'Test',
+              summary: 'Summary',
+              contentMd: 'Body',
+              tags: [],
+              userNote: null,
+              briefingDate: '2026-12-06',
+            },
+          ],
+          backend,
+          trace,
+        }),
+      ).rejects.toBeInstanceOf(WikiCompilerMaxStepsError);
+    });
+
+    it('throws WikiCompilerBudgetError when cumulative token usage exceeds limit', async () => {
+      const backend = new InMemoryWikiBackend();
+      const gateway = new MockLlmGateway({
+        onToolTurn: async () => ({
+          text: '',
+          toolCalls: [
+            { toolCallId: 'tc-1', toolName: 'read_index', args: {} },
+          ],
+          usage: { inputTokens: 600, outputTokens: 500 },
+        }),
+      });
+
+      const agent = new WikiCompilerAgent(gateway, { maxTotalTokens: 1000 });
+      const trace = new InMemoryTraceRecorder();
+
+      await expect(
+        agent.compile({
+          cards: [
+            {
+              id: 'c1',
+              category: 'knowledge',
+              title: 'Test',
+              summary: 'Summary',
+              contentMd: 'Body',
+              tags: [],
+              userNote: null,
+              briefingDate: '2026-12-06',
+            },
+          ],
+          backend,
+          trace,
+        }),
+      ).rejects.toBeInstanceOf(WikiCompilerBudgetError);
+    });
+  });
+});

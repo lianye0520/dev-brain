@@ -1,0 +1,362 @@
+/**
+ * 服务端 AI 编排器（AgentOrchestrator）。
+ * 负责把底层存储（ServerRepository + WikiStore）与核心 AI 引擎（DistillationPipeline + WikiCompilerAgent）
+ * 串联成安全可控的业务用例：
+ * 1. 每日简报蒸馏（滚动水位线拉取 -> 分块降噪脱敏 -> 追加草稿卡片 -> 清空 raw_payload）；
+ * 2. 审阅提交入库（应用人机决策 -> 检查干净工作区 -> Wiki Tool-Use 编译 -> 原子 Git 提交 -> 失败自动清场）；
+ * 3. 内存互斥锁防止定时任务与前端手动触发同时并发重入。
+ */
+import {
+  DistillationPipeline,
+  WikiCompilerAgent,
+  type LlmGateway,
+  type TraceRecorder,
+  type TraceStepInput,
+} from '@devbrain/ai-core';
+import type {
+  AgentRun,
+  DailyBriefing,
+  SubmitReviewRequest,
+} from '@devbrain/shared';
+import type { ServerRepository } from '../db/repositories.js';
+import { ConflictError, NotFoundError } from '../errors.js';
+import type { WikiStore } from '../wiki/wiki-store.js';
+
+/** 蒸馏触发返回结构 */
+export interface GenerateBriefingResult {
+  briefing: DailyBriefing;
+  generatedCardCount: number;
+  processedSegmentCount: number;
+  run: AgentRun | null;
+}
+
+/** 审阅提交触发返回结构 */
+export interface SubmitReviewResult {
+  compiled: boolean;
+  compiledCardIds: string[];
+  commitHash: string | null;
+  changedFiles: string[];
+  run: AgentRun | null;
+  briefing: DailyBriefing;
+}
+
+/**
+ * 负责协调蒸馏、Wiki 编译与运行追踪记录的核心编排服务。
+ */
+export class AgentOrchestrator {
+  private distillInFlight = false;
+  private compileInFlight = false;
+  private readonly pipeline: DistillationPipeline;
+  private readonly compilerAgent: WikiCompilerAgent;
+
+  constructor(
+    private readonly repo: ServerRepository,
+    private readonly wikiStore: WikiStore,
+    private readonly llmGateway: LlmGateway,
+  ) {
+    this.pipeline = new DistillationPipeline(llmGateway);
+    this.compilerAgent = new WikiCompilerAgent(llmGateway);
+  }
+
+  /**
+   * 触发一次每日简报蒸馏：
+   * - 按滚动水位线拉取所有 distilled_at IS NULL 的会话增量段；
+   * - 成功后更新跨批次会话摘要、把新卡片追加进目标日期简报，并立即清空 raw_payload；
+   * - 失败时保留原始增量段与 raw_payload，方便修复后直接重试。
+   */
+  async generateDailyBriefing(
+    userId: string,
+    briefingDate?: string,
+  ): Promise<GenerateBriefingResult> {
+    if (this.distillInFlight) {
+      throw new ConflictError('A distillation run is already in progress');
+    }
+
+    this.distillInFlight = true;
+    try {
+      const targetDate = briefingDate ?? formatLocalDate(new Date());
+      const runStartedAt = new Date().toISOString();
+      const startedMs = Date.now();
+
+      const segments = this.repo.listUndistilledSegments(userId, runStartedAt);
+      const existingBriefing = this.repo.createOrGetBriefing(
+        userId,
+        targetDate,
+        'empty',
+      );
+
+      if (segments.length === 0) {
+        return {
+          briefing: this.repo.getBriefingById(userId, existingBriefing.id)!,
+          generatedCardCount: 0,
+          processedSegmentCount: 0,
+          run: null,
+        };
+      }
+
+      const run = this.repo.createAgentRun({
+        userId,
+        runType: 'distill',
+        targetId: targetDate,
+        modelSummary: this.llmGateway.getModelSummary(),
+      });
+
+      const trace = this.createDbTraceRecorder(run.id);
+
+      try {
+        const existingSummaries = this.repo.getSessionContextsMap(
+          userId,
+          segments.map((s) => ({
+            source: s.source,
+            externalSessionId: s.externalSessionId,
+          })),
+        );
+
+        const distillInput = segments
+          .filter((s) => s.messages && s.messages.length > 0)
+          .map((s) => ({
+            id: s.id,
+            source: s.source,
+            externalSessionId: s.externalSessionId,
+            seq: s.seq,
+            projectName: s.projectName,
+            capturedAt: s.capturedAt,
+            messages: s.messages!,
+          }));
+
+        const result = await this.pipeline.run({
+          briefingDate: targetDate,
+          segments: distillInput,
+          existingSummaries,
+          trace,
+        });
+
+        for (const ctx of result.updatedSessionSummaries) {
+          this.repo.upsertSessionContext({
+            userId,
+            source: ctx.source,
+            externalSessionId: ctx.externalSessionId,
+            rollingSummary: ctx.rollingSummary,
+            lastSeq: ctx.lastSeq,
+          });
+        }
+
+        let updatedBriefing: DailyBriefing;
+        if (result.cards.length > 0) {
+          updatedBriefing = this.repo.appendCardsToBriefing(
+            userId,
+            existingBriefing.id,
+            result.cards.map((card) => ({
+              briefingId: existingBriefing.id,
+              userId,
+              category: card.category,
+              title: card.title,
+              summary: card.summary,
+              contentMd: card.contentMd,
+              tags: card.tags,
+              sourceRefs: card.sourceRefs,
+              redactionWarnings: card.redactionWarnings,
+            })),
+            result.overview,
+          );
+        } else {
+          updatedBriefing = this.repo.updateBriefingStatus(
+            userId,
+            existingBriefing.id,
+            {
+              overview:
+                existingBriefing.overview ?? result.overview,
+            },
+          );
+        }
+
+        // 蒸馏入卡成功后，立刻清空服务端数据库中对应的原始对话正文 raw_payload
+        this.repo.markSegmentsDistilledAndPurgePayload(
+          userId,
+          result.processedSegmentIds,
+        );
+
+        const finishedRun = this.repo.finishAgentRun(run.id, {
+          status: 'succeeded',
+          totalInputTokens: result.totalUsage.inputTokens,
+          totalOutputTokens: result.totalUsage.outputTokens,
+          durationMs: Date.now() - startedMs,
+        });
+
+        return {
+          briefing: updatedBriefing,
+          generatedCardCount: result.cards.length,
+          processedSegmentCount: result.processedSegmentIds.length,
+          run: finishedRun,
+        };
+      } catch (error) {
+        this.repo.finishAgentRun(run.id, {
+          status: 'failed',
+          totalInputTokens: 0,
+          totalOutputTokens: 0,
+          durationMs: Date.now() - startedMs,
+          errorMessage:
+            error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      }
+    } finally {
+      this.distillInFlight = false;
+    }
+  }
+
+  /**
+   * 提交每日审阅结果并将 approved 卡片编译入库：
+   * - 编译前强制要求 Git 工作区干净；
+   * - 编译过程若超出步数/预算或发生异常，立即执行 resetWorkspace() 清理半成品并保留卡片为 approved 方便重试；
+   * - 编译成功后原子提交 Git、更新卡片为 compiled、刷新简报状态并可选异步推送私有远端。
+   */
+  async submitBriefingReview(
+    userId: string,
+    briefingId: string,
+    request: SubmitReviewRequest,
+  ): Promise<SubmitReviewResult> {
+    const existingBriefing = this.repo.getBriefingById(userId, briefingId);
+    if (!existingBriefing) {
+      throw new NotFoundError(`Briefing not found: ${briefingId}`);
+    }
+
+    if (request.decisions && request.decisions.length > 0) {
+      this.repo.applyReviewDecisions(userId, briefingId, request.decisions);
+    }
+
+    const cards = this.repo.listDraftCardsByBriefing(userId, briefingId);
+    const approvedCards = cards.filter((c) => c.reviewStatus === 'approved');
+
+    if (approvedCards.length === 0) {
+      const refreshed = this.repo.refreshBriefingCompletionStatus(
+        userId,
+        briefingId,
+      );
+      return {
+        compiled: false,
+        compiledCardIds: [],
+        commitHash: null,
+        changedFiles: [],
+        run: null,
+        briefing: refreshed,
+      };
+    }
+
+    if (this.compileInFlight) {
+      throw new ConflictError('A Wiki compilation run is already in progress');
+    }
+
+    this.compileInFlight = true;
+    try {
+      await this.wikiStore.ensureCleanWorkspace();
+
+      const startedMs = Date.now();
+      const run = this.repo.createAgentRun({
+        userId,
+        runType: 'wiki_compile',
+        targetId: briefingId,
+        modelSummary: this.llmGateway.getModelSummary(),
+      });
+      const trace = this.createDbTraceRecorder(run.id);
+
+      let totalInputTokens = 0;
+      let totalOutputTokens = 0;
+
+      try {
+        const compileRes = await this.compilerAgent.compile({
+          cards: approvedCards.map((card) => ({
+            id: card.id,
+            category: card.category,
+            title: card.title,
+            summary: card.summary,
+            contentMd: card.contentMd,
+            tags: card.tags,
+            userNote: card.userNote,
+            briefingDate: existingBriefing.briefingDate,
+          })),
+          backend: this.wikiStore,
+          trace,
+        });
+
+        totalInputTokens = compileRes.totalUsage.inputTokens;
+        totalOutputTokens = compileRes.totalUsage.outputTokens;
+
+        const existingCommits = this.repo.listWikiCommits(userId);
+        const gitCommit = await this.wikiStore.commitChanges({
+          summary: compileRes.commitSummary,
+          existingCommits,
+        });
+
+        const compiledCardIds = approvedCards.map((c) => c.id);
+        this.repo.recordWikiCommit({
+          userId,
+          briefingId,
+          commitHash: gitCommit.commitHash,
+          summary: compileRes.commitSummary,
+          changedFiles: gitCommit.changedFiles,
+          cardIds: compiledCardIds,
+        });
+
+        this.repo.markCardsCompiled(userId, compiledCardIds);
+        const updatedBriefing = this.repo.refreshBriefingCompletionStatus(
+          userId,
+          briefingId,
+        );
+
+        const finishedRun = this.repo.finishAgentRun(run.id, {
+          status: 'succeeded',
+          totalInputTokens,
+          totalOutputTokens,
+          durationMs: Date.now() - startedMs,
+        });
+
+        const settings = this.repo.getSettings(userId);
+        if (settings.gitRemote.enabled && settings.gitRemote.autoPush) {
+          void this.wikiStore.pushToRemote(settings.gitRemote);
+        }
+
+        return {
+          compiled: true,
+          compiledCardIds,
+          commitHash: gitCommit.commitHash,
+          changedFiles: gitCommit.changedFiles,
+          run: finishedRun,
+          briefing: updatedBriefing,
+        };
+      } catch (error) {
+        // 任何编译错误都必须回滚工作区，避免 Wiki 目录残留未完成写入的脏文件
+        await this.wikiStore.resetWorkspace();
+        this.repo.finishAgentRun(run.id, {
+          status: 'failed',
+          totalInputTokens,
+          totalOutputTokens,
+          durationMs: Date.now() - startedMs,
+          errorMessage:
+            error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      }
+    } finally {
+      this.compileInFlight = false;
+    }
+  }
+
+  /** 创建把步骤实时落库到 agent_run_steps 的追踪记录器 */
+  private createDbTraceRecorder(runId: string): TraceRecorder {
+    let stepIndex = 0;
+    return {
+      recordStep: (step: TraceStepInput) => {
+        this.repo.appendAgentRunStep(runId, stepIndex, step);
+        stepIndex += 1;
+      },
+    };
+  }
+}
+
+function formatLocalDate(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}

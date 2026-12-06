@@ -4,6 +4,7 @@
  * 初始化 Git Wiki 仓库 -> 挂载 Hono HTTP 服务并监听端口。
  */
 import { serve } from '@hono/node-server';
+import { loadLlmConfig, VercelAiLlmGateway } from '@devbrain/ai-core';
 import { assertSafeBindConfig, loadConfig } from './config.js';
 import { createDatabase } from './db/client.js';
 import { ServerRepository } from './db/repositories.js';
@@ -20,10 +21,13 @@ async function main(): Promise<void> {
   const wikiStore = new WikiStore(config.wikiDir);
   await wikiStore.init();
 
+  const llmGateway = new VercelAiLlmGateway(loadLlmConfig());
+
   const app = createApp({
     config,
     repo,
     wikiStore,
+    llmGateway,
   });
 
   serve(
