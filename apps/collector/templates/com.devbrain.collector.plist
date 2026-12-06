@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS LaunchAgent 开机自启配置模板。
+  使用步骤：
+  1. 先在仓库根目录执行 `pnpm build` 生成 dist/cli.js；
+  2. 将下方的 /ABS/PATH/TO/node 和 /ABS/PATH/TO/dev-brain 替换为本机实际绝对路径（按需填好 COLLECTOR_SERVER_URL 与 COLLECTOR_API_TOKEN）；
+  3. 拷贝到 ~/Library/LaunchAgents/com.devbrain.collector.plist 后执行：
+     launchctl load -w ~/Library/LaunchAgents/com.devbrain.collector.plist
+-->
+<plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>com.devbrain.collector</string>
+
+    <key>ProgramArguments</key>
+    <array>
+      <string>/ABS/PATH/TO/node</string>
+      <string>/ABS/PATH/TO/dev-brain/apps/collector/dist/cli.js</string>
+      <string>start</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+      <key>COLLECTOR_SERVER_URL</key>
+      <string>http://127.0.0.1:3100</string>
+      <key>COLLECTOR_API_TOKEN</key>
+      <string></string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>/tmp/devbrain-collector.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/devbrain-collector.err.log</string>
+  </dict>
+</plist>

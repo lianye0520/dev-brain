@@ -1,0 +1,23 @@
+{
+  "name": "@devbrain/collector",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "devbrain-collector": "./dist/cli.js"
+  },
+  "scripts": {
+    "dev": "tsx src/cli.ts start",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "start": "node dist/index.js start"
+  },
+  "dependencies": {
+    "@devbrain/shared": "workspace:*",
+    "chokidar": "^4.0.3",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.0"
+  }
+}
