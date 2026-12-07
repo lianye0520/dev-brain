@@ -32,20 +32,32 @@ export interface DraftCardCandidate {
   redactionWarnings: string[];
 }
 
-/** 抽象阶段大模型结构化输出契约 */
+/**
+ * 抽象阶段大模型结构化输出契约。
+ * 工程护栏：tags、sourceSegmentIds、redactionWarnings 及 overview/cards 均设默认值，
+ * 防止非 strict JSON 模式下大模型省略空数组或概览字段时整批蒸馏回滚失败。
+ */
 export const AbstractResultSchema = z.object({
-  overview: z.string().min(1),
-  cards: z.array(
-    z.object({
-      category: CardCategorySchema,
-      title: z.string().min(1),
-      summary: z.string().min(1),
-      contentMd: z.string().min(1),
-      tags: z.array(z.string()),
-      sourceSegmentIds: z.array(z.string()),
-      redactionWarnings: z.array(z.string()),
-    }),
-  ),
+  overview: z.string().default('').describe('今日工程实践与学习全貌概览'),
+  cards: z
+    .array(
+      z.object({
+        category: CardCategorySchema.describe('卡片分类：career 或 knowledge'),
+        title: z.string().min(1).describe('简明有辨识度的中文卡片标题'),
+        summary: z.string().min(1).describe('1~2 句话讲清核心结论，便于手机扫读'),
+        contentMd: z.string().min(1).describe('符合对应分类二级标题规范的 Markdown 正文'),
+        tags: z.array(z.string()).default([]).describe('技术标签列表'),
+        sourceSegmentIds: z
+          .array(z.string())
+          .default([])
+          .describe('支撑该卡片的来源 segmentId 列表'),
+        redactionWarnings: z
+          .array(z.string())
+          .default([])
+          .describe('模型自检出的疑似敏感词提醒，无则留空数组'),
+      }),
+    )
+    .default([]),
 });
 export type AbstractResult = z.infer<typeof AbstractResultSchema>;
 
@@ -153,8 +165,11 @@ export async function runAbstractor(params: {
       status: 'succeeded',
     });
 
+    const resolvedOverview =
+      object.overview.trim() || '今日已完成会话整理与工程资产提炼。';
+
     return {
-      overview: object.overview.trim(),
+      overview: resolvedOverview,
       cards,
       usage,
       modelId,

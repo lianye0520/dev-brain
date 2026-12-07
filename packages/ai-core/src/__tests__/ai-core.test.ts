@@ -25,6 +25,8 @@ import {
   type WikiToolBackend,
 } from '../index.js';
 import type { z } from 'zod';
+import { AbstractResultSchema } from '../distill/abstractor.js';
+import { TriageResultSchema } from '../distill/triage.js';
 
 /** 内存版 Wiki 存储替身，用于纯逻辑测试 WikiCompilerAgent 循环 */
 class InMemoryWikiBackend implements WikiToolBackend {
@@ -327,6 +329,96 @@ describe('@devbrain/ai-core', () => {
         'distill.triage',
         'distill.triage',
         'distill.abstract',
+      ]);
+    });
+
+    it('accepts omitted nested fields and null discardReason from OpenAI-compatible models with safe fallbacks', async () => {
+      // 模拟兼容网关模型省略 evidenceSummary、tags、sourceSegmentIds、redactionWarnings 及返回 discardReason: null
+      const parsedTriage = TriageResultSchema.parse({
+        hasValue: true,
+        discardReason: null,
+        valuableHighlights: [
+          {
+            topic: 'DeepSeek 兼容契约测试',
+            categoryHint: 'knowledge',
+            keyPoints: ['兼容省略字段', '自动用 keyPoints 兜底'],
+          },
+        ],
+        updatedRollingSummary: '验证契约兼容',
+      });
+      expect(parsedTriage.valuableHighlights[0]?.evidenceSummary).toBe('');
+
+      const parsedAbstract = AbstractResultSchema.parse({
+        cards: [
+          {
+            category: 'knowledge',
+            title: 'OpenAI-Compatible 结构化输出容错',
+            summary: '针对省略默认数组字段提供 Zod 兜底。',
+            contentMd: '## 核心概念\n\n使用 default([]) 与 fallback。',
+          },
+        ],
+      });
+      expect(parsedAbstract.overview).toBe('');
+      expect(parsedAbstract.cards[0]?.redactionWarnings).toEqual([]);
+
+      const gateway = new MockLlmGateway({
+        onStructured: async (params) => {
+          if (params.schemaName === 'SessionChunkTriage') {
+            return {
+              object: {
+                hasValue: true,
+                discardReason: null,
+                valuableHighlights: [
+                  {
+                    topic: 'DeepSeek 兼容契约测试',
+                    categoryHint: 'knowledge',
+                    keyPoints: ['兼容省略字段', '自动用 keyPoints 兜底'],
+                  },
+                ],
+                updatedRollingSummary: '验证契约兼容',
+              },
+            };
+          }
+          return {
+            object: {
+              cards: [
+                {
+                  category: 'knowledge',
+                  title: 'OpenAI-Compatible 结构化输出容错',
+                  summary: '针对省略默认数组字段提供 Zod 兜底。',
+                  contentMd: '## 核心概念\n\n使用 default([]) 与 fallback。',
+                },
+              ],
+            },
+          };
+        },
+      });
+
+      const pipeline = new DistillationPipeline(gateway);
+      const trace = new InMemoryTraceRecorder();
+      const res = await pipeline.run({
+        briefingDate: '2026-12-07',
+        segments: [
+          {
+            id: 'seg-compat',
+            source: 'gemini',
+            externalSessionId: 's-compat',
+            seq: 1,
+            projectName: 'dev-brain',
+            capturedAt: '2026-12-07T08:00:00.000Z',
+            messages: [
+              { role: 'user', content: '验证结构化输出容错' },
+              { role: 'assistant', content: '已确认需要为非 strict 模型补默认字段' },
+            ],
+          },
+        ],
+        trace,
+      });
+
+      expect(res.overview).toBe('今日已完成会话整理与工程资产提炼。');
+      expect(res.cards).toHaveLength(1);
+      expect(res.cards[0]?.sourceRefs.map((r) => r.segmentId)).toEqual([
+        'seg-compat',
       ]);
     });
   });

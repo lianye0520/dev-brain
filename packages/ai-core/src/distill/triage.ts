@@ -10,21 +10,28 @@ import type { LlmGateway } from '../providers.js';
 import { summarizeText, type TokenUsage, type TraceRecorder } from '../trace.js';
 import type { SessionChunk } from './chunker.js';
 
-/** 降噪阶段提取出的单条高价值素材 */
+/**
+ * 降噪阶段提取出的单条高价值素材。
+ * 工程护栏：对 OpenAI-Compatible 推理/轻量模型（如 DeepSeek 系列），模型有时会省略嵌套子字段或返回空数组，
+ * 因此对可由上下文兜底的字段提供 `.default(...)`，避免合法语义输出因局部缺字段被 Zod 拒绝。
+ */
 export const ValuableHighlightSchema = z.object({
-  topic: z.string().min(1),
-  categoryHint: CardCategorySchema,
-  keyPoints: z.array(z.string()),
-  evidenceSummary: z.string().min(1),
+  topic: z.string().min(1).describe('高价值主题标题'),
+  categoryHint: CardCategorySchema.describe('建议分类：career 或 knowledge'),
+  keyPoints: z.array(z.string()).default([]).describe('核心要点列表'),
+  evidenceSummary: z
+    .string()
+    .default('')
+    .describe('来自原文的事实依据简述，可留空由要点兜底'),
 });
 export type ValuableHighlight = z.infer<typeof ValuableHighlightSchema>;
 
-/** 降噪阶段结构化输出契约 */
+/** 降噪阶段结构化输出契约（discardReason 允许 null/undefined 以兼容不同模型的空值习惯） */
 export const TriageResultSchema = z.object({
   hasValue: z.boolean(),
-  discardReason: z.string().optional(),
-  valuableHighlights: z.array(ValuableHighlightSchema),
-  updatedRollingSummary: z.string(),
+  discardReason: z.string().nullish(),
+  valuableHighlights: z.array(ValuableHighlightSchema).default([]),
+  updatedRollingSummary: z.string().default(''),
 });
 export type TriageResult = z.infer<typeof TriageResultSchema>;
 
@@ -75,6 +82,16 @@ export async function runChunkTriage(params: {
       schemaName: 'SessionChunkTriage',
     });
 
+    // 兜底归一化：若外部兼容模型省略了 evidenceSummary，自动用 keyPoints 或 topic 补齐供后续抽象阶段引用
+    const normalizedResult: TriageResult = {
+      ...object,
+      valuableHighlights: object.valuableHighlights.map((h) => ({
+        ...h,
+        evidenceSummary:
+          h.evidenceSummary.trim() || h.keyPoints.join('；') || h.topic,
+      })),
+    };
+
     await trace.recordStep({
       stepName: 'distill.triage',
       toolName: chunk.source,
@@ -82,9 +99,9 @@ export async function runChunkTriage(params: {
         `${chunk.chunkId} (${chunk.estimatedTokens} est tokens)`,
       ),
       outputSummary: summarizeText(
-        object.hasValue
-          ? `保留 ${object.valuableHighlights.length} 条高价值亮点: ${object.valuableHighlights.map((h) => h.topic).join(' / ')}`
-          : `判定为噪音跳过: ${object.discardReason ?? '无有效结论'}`,
+        normalizedResult.hasValue
+          ? `保留 ${normalizedResult.valuableHighlights.length} 条高价值亮点: ${normalizedResult.valuableHighlights.map((h) => h.topic).join(' / ')}`
+          : `判定为噪音跳过: ${normalizedResult.discardReason ?? '无有效结论'}`,
       ),
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,
@@ -92,7 +109,7 @@ export async function runChunkTriage(params: {
       status: 'succeeded',
     });
 
-    return { result: object, usage, modelId };
+    return { result: normalizedResult, usage, modelId };
   } catch (error) {
     await trace.recordStep({
       stepName: 'distill.triage',
