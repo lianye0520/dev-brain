@@ -1,0 +1,366 @@
+/**
+ * 服务端定时调度引擎（DevBrainScheduler）。
+ * 基于 node-cron 实现每日两条核心自动化流水线：
+ * 1. 自动蒸馏任务（默认每天 18:30）：按滚动水位线拉取未蒸馏的本地/手动会话段，生成今日待审简报；
+ * 2. 晚间未审阅兜底提醒（默认每天 22:00）：仅在今天仍有 pending 卡片且尚未推送过时，
+ *    通过用户配置的飞书/Bark/Webhook 发送直达提醒，并写回 notified_at 避免同日重复打扰。
+ *    （注：若同日稍后又有新卡片追加，ServerRepository.appendCardsToBriefing 会重置 notifiedAt=null，
+ *    因此后续提醒可按预期重新触发。）
+ */
+import cron, { type ScheduledTask } from 'node-cron';
+import type { ScheduleConfig } from '@devbrain/shared';
+import type { ServerRepository } from '../db/repositories.js';
+import { BadRequestError, ConflictError } from '../errors.js';
+import { dispatchNotification } from '../notifiers/notifiers.js';
+import type { AgentOrchestrator } from '../services/orchestrator.js';
+
+/** 调度器当前运行快照（暴露给 /api/health 与前端状态徽章） */
+export interface SchedulerStatus {
+  running: boolean;
+  distillCron: string;
+  reminderCron: string;
+  timezone: string;
+  lastDistillRunAt: string | null;
+  lastReminderCheckAt: string | null;
+  lastReminderSentAt: string | null;
+}
+
+/** 单次自动蒸馏触发结果 */
+export interface DistillTriggerResult {
+  status: 'ok' | 'skipped_busy' | 'error';
+  briefingDate: string;
+  generatedCardCount?: number;
+  processedSegmentCount?: number;
+  error?: string;
+}
+
+/** 单次晚间提醒检查结果 */
+export interface ReminderCheckResult {
+  sent: boolean;
+  reason:
+    | 'sent'
+    | 'notifier_disabled'
+    | 'no_briefing'
+    | 'already_notified'
+    | 'no_pending_cards'
+    | 'error';
+  briefingDate: string;
+  pendingCount?: number;
+  sentAt?: string;
+  error?: string;
+}
+
+export interface DevBrainSchedulerDeps {
+  userId: string;
+  repo: ServerRepository;
+  orchestrator: AgentOrchestrator;
+  fetcher?: typeof fetch;
+  now?: () => Date;
+  onLog?: (level: 'info' | 'warn' | 'error', msg: string) => void;
+}
+
+/**
+ * 校验 Cron 表达式与 IANA 时区是否合法。
+ * 护栏：在 PUT /api/settings 保存配置前调用，避免错误表达式写库后导致调度器崩溃。
+ */
+export function validateScheduleConfig(schedule: ScheduleConfig): void {
+  if (!cron.validate(schedule.distillCron)) {
+    throw new BadRequestError(
+      `Invalid distillCron expression: "${schedule.distillCron}"`,
+    );
+  }
+  if (!cron.validate(schedule.reminderCron)) {
+    throw new BadRequestError(
+      `Invalid reminderCron expression: "${schedule.reminderCron}"`,
+    );
+  }
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: schedule.timezone }).format(
+      new Date(),
+    );
+  } catch {
+    throw new BadRequestError(
+      `Invalid IANA timezone: "${schedule.timezone}"`,
+    );
+  }
+}
+
+/**
+ * 按指定 IANA 时区将时间戳格式化为 YYYY-MM-DD 自然日字符串。
+ */
+export function formatDateInTimezone(date: Date, timezone: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+  } catch {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  }
+}
+
+/**
+ * DevBrain 动态 Cron 调度器，支持运行时热重载与幂等防重入。
+ */
+export class DevBrainScheduler {
+  private running = false;
+  private currentSchedule: ScheduleConfig;
+  private distillTask: ScheduledTask | null = null;
+  private reminderTask: ScheduledTask | null = null;
+  private lastDistillRunAt: string | null = null;
+  private lastReminderCheckAt: string | null = null;
+  private lastReminderSentAt: string | null = null;
+  private readonly getNow: () => Date;
+  private readonly log: (level: 'info' | 'warn' | 'error', msg: string) => void;
+
+  constructor(private readonly deps: DevBrainSchedulerDeps) {
+    this.getNow = deps.now ?? (() => new Date());
+    this.log =
+      deps.onLog ??
+      ((level, msg) => {
+        if (level === 'error') {
+          console.error(msg);
+        } else if (level === 'warn') {
+          console.warn(msg);
+        } else {
+          console.log(msg);
+        }
+      });
+    this.currentSchedule = deps.repo.getSettings(deps.userId).schedule;
+  }
+
+  /** 启动调度器并按数据库当前配置注册两个 Cron 任务 */
+  start(): void {
+    const settings = this.deps.repo.getSettings(this.deps.userId);
+    validateScheduleConfig(settings.schedule);
+    this.currentSchedule = settings.schedule;
+    this.registerTasks();
+    this.running = true;
+    this.log(
+      'info',
+      `[devbrain-scheduler] started (distill="${this.currentSchedule.distillCron}", reminder="${this.currentSchedule.reminderCron}", tz=${this.currentSchedule.timezone})`,
+    );
+  }
+
+  /**
+   * 热重载调度规则（由 PUT /api/settings 在保存合法新配置后立即触发）。
+   */
+  reload(schedule: ScheduleConfig): void {
+    validateScheduleConfig(schedule);
+    this.currentSchedule = schedule;
+    if (this.running) {
+      this.registerTasks();
+      this.log(
+        'info',
+        `[devbrain-scheduler] reloaded (distill="${schedule.distillCron}", reminder="${schedule.reminderCron}", tz=${schedule.timezone})`,
+      );
+    }
+  }
+
+  /** 优雅停止全部 Cron 任务 */
+  stop(): void {
+    this.stopTasks();
+    this.running = false;
+    this.log('info', '[devbrain-scheduler] stopped');
+  }
+
+  /** 获取调度器当前状态与最近执行时间戳 */
+  getStatus(): SchedulerStatus {
+    return {
+      running: this.running,
+      distillCron: this.currentSchedule.distillCron,
+      reminderCron: this.currentSchedule.reminderCron,
+      timezone: this.currentSchedule.timezone,
+      lastDistillRunAt: this.lastDistillRunAt,
+      lastReminderCheckAt: this.lastReminderCheckAt,
+      lastReminderSentAt: this.lastReminderSentAt,
+    };
+  }
+
+  /**
+   * 立即执行一次每日简报蒸馏（供 Cron 回调及单测直接驱动）。
+   * 护栏：若前台用户刚手动触发导致互斥锁被占用，安静跳过，绝不抛出未捕获异常弄挂守护进程。
+   */
+  async triggerDistillNow(): Promise<DistillTriggerResult> {
+    const now = this.getNow();
+    const briefingDate = formatDateInTimezone(
+      now,
+      this.currentSchedule.timezone,
+    );
+    this.lastDistillRunAt = now.toISOString();
+
+    try {
+      const result = await this.deps.orchestrator.generateDailyBriefing(
+        this.deps.userId,
+        briefingDate,
+      );
+      this.log(
+        'info',
+        `[devbrain-scheduler] distill complete (${briefingDate}): segments=${result.processedSegmentCount}, cards=${result.generatedCardCount}`,
+      );
+      return {
+        status: 'ok',
+        briefingDate,
+        generatedCardCount: result.generatedCardCount,
+        processedSegmentCount: result.processedSegmentCount,
+      };
+    } catch (error) {
+      if (error instanceof ConflictError) {
+        this.log(
+          'warn',
+          `[devbrain-scheduler] distill skipped (${briefingDate}): manual run already in progress`,
+        );
+        return {
+          status: 'skipped_busy',
+          briefingDate,
+        };
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      this.log(
+        'error',
+        `[devbrain-scheduler] distill failed (${briefingDate}): ${message}`,
+      );
+      return {
+        status: 'error',
+        briefingDate,
+        error: message,
+      };
+    }
+  }
+
+  /**
+   * 立即执行一次晚间未审阅兜底检查（供 Cron 回调及单测直接驱动）。
+   */
+  async triggerReminderCheckNow(): Promise<ReminderCheckResult> {
+    const settings = this.deps.repo.getSettings(this.deps.userId);
+    const now = this.getNow();
+    const briefingDate = formatDateInTimezone(now, settings.schedule.timezone);
+    this.lastReminderCheckAt = now.toISOString();
+
+    if (!settings.notifier.enabled || settings.notifier.type === 'none') {
+      return {
+        sent: false,
+        reason: 'notifier_disabled',
+        briefingDate,
+      };
+    }
+
+    const briefing = this.deps.repo.getBriefingByDate(
+      this.deps.userId,
+      briefingDate,
+    );
+    if (!briefing) {
+      return {
+        sent: false,
+        reason: 'no_briefing',
+        briefingDate,
+      };
+    }
+
+    if (briefing.notifiedAt !== null) {
+      return {
+        sent: false,
+        reason: 'already_notified',
+        briefingDate,
+      };
+    }
+
+    const pendingCount = (briefing.cards ?? []).filter(
+      (c) => c.reviewStatus === 'pending',
+    ).length;
+    if (pendingCount === 0) {
+      return {
+        sent: false,
+        reason: 'no_pending_cards',
+        briefingDate,
+        pendingCount: 0,
+      };
+    }
+
+    const base = settings.notifier.publicBaseUrl?.trim().replace(/\/+$/, '');
+    const linkUrl = base ? `${base}/?date=${briefingDate}` : undefined;
+
+    try {
+      const delivery = await dispatchNotification(
+        settings.notifier,
+        {
+          event: 'reminder',
+          title: `DevBrain 今日简报待审阅（${briefingDate}）`,
+          body: `今天还有 ${pendingCount} 张工程资产草稿卡片待处理，花 2 分钟审阅即可沉淀入库。`,
+          linkUrl,
+        },
+        this.deps.fetcher,
+      );
+
+      this.deps.repo.updateBriefingStatus(this.deps.userId, briefing.id, {
+        notifiedAt: delivery.sentAt,
+      });
+      this.lastReminderSentAt = delivery.sentAt;
+      this.log(
+        'info',
+        `[devbrain-scheduler] reminder sent (${briefingDate}, channel=${delivery.channel}, pending=${pendingCount})`,
+      );
+
+      return {
+        sent: true,
+        reason: 'sent',
+        briefingDate,
+        pendingCount,
+        sentAt: delivery.sentAt,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.log(
+        'error',
+        `[devbrain-scheduler] reminder failed (${briefingDate}): ${message}`,
+      );
+      return {
+        sent: false,
+        reason: 'error',
+        briefingDate,
+        pendingCount,
+        error: message,
+      };
+    }
+  }
+
+  private registerTasks(): void {
+    this.stopTasks();
+
+    const tzOption = {
+      timezone: this.currentSchedule.timezone,
+    };
+
+    this.distillTask = cron.schedule(
+      this.currentSchedule.distillCron,
+      () => {
+        void this.triggerDistillNow();
+      },
+      tzOption,
+    );
+
+    this.reminderTask = cron.schedule(
+      this.currentSchedule.reminderCron,
+      () => {
+        void this.triggerReminderCheckNow();
+      },
+      tzOption,
+    );
+  }
+
+  private stopTasks(): void {
+    if (this.distillTask) {
+      this.distillTask.stop();
+      this.distillTask = null;
+    }
+    if (this.reminderTask) {
+      this.reminderTask.stop();
+      this.reminderTask = null;
+    }
+  }
+}

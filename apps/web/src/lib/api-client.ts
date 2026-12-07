@@ -13,6 +13,7 @@ import type {
   DailyBriefing,
   DraftCard,
   ManualIngestRequest,
+  NotifierConfig,
   RevertResult,
   SubmitReviewRequest,
   UpdateDraftCardRequest,
@@ -65,6 +66,29 @@ export type WikiPagesApiResponse =
   | { mode: 'list'; pages: WikiPage[] }
   | { mode: 'search'; hits: WikiSearchHit[] };
 
+export interface SchedulerHealthStatus {
+  running: boolean;
+  distillCron: string;
+  reminderCron: string;
+  timezone: string;
+  lastDistillRunAt: string | null;
+  lastReminderCheckAt: string | null;
+  lastReminderSentAt: string | null;
+}
+
+export interface HealthApiResponse {
+  ok: boolean;
+  service: string;
+  time: string;
+  scheduler?: SchedulerHealthStatus;
+}
+
+export interface TestNotifyApiResponse {
+  ok: boolean;
+  channel: string;
+  sentAt: string;
+}
+
 export interface ApiClientOptions {
   fetcher?: typeof fetch;
   onUnauthorized?: () => void;
@@ -88,9 +112,7 @@ export class DevBrainApiClient {
   }
 
   health() {
-    return this.request<{ ok: boolean; service: string; time: string }>(
-      '/api/health',
-    );
+    return this.request<HealthApiResponse>('/api/health');
   }
 
   getLatestBriefing() {
@@ -199,6 +221,14 @@ export class DevBrainApiClient {
     return this.request<AppSettings>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(settings),
+    });
+  }
+
+  /** 发送测试推送，验证晚间未审阅提醒通道配置是否有效 */
+  testNotify(notifier?: NotifierConfig) {
+    return this.request<TestNotifyApiResponse>('/api/settings/test-notify', {
+      method: 'POST',
+      body: JSON.stringify(notifier ? { notifier } : {}),
     });
   }
 

@@ -6,7 +6,7 @@
 /** 带 HTTP 状态码的业务异常基类 */
 export class HttpError extends Error {
   constructor(
-    public readonly statusCode: 400 | 404 | 409 | 422,
+    public readonly statusCode: 400 | 404 | 409 | 422 | 502,
     message: string,
   ) {
     super(message);
@@ -35,5 +35,13 @@ export class ConflictError extends HttpError {
   constructor(message: string) {
     super(409, message);
     this.name = 'ConflictError';
+  }
+}
+
+/** 上游推送网关或外部服务调用失败（HTTP 502） */
+export class BadGatewayError extends HttpError {
+  constructor(message: string) {
+    super(502, message);
+    this.name = 'BadGatewayError';
   }
 }

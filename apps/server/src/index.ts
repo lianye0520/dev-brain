@@ -1,17 +1,28 @@
 /**
  * @devbrain/server 服务启动入口。
- * 按顺序执行：加载配置 -> 校验非回环监听安全护栏 -> 初始化 SQLite 数据库 ->
- * 初始化 Git Wiki 仓库 -> 挂载 Hono HTTP 服务并监听端口。
+ * 按顺序执行：自动加载 .env -> 读取配置并校验非回环监听安全护栏 ->
+ * 初始化 SQLite 数据库与 Git Wiki 仓库 -> 启动定时调度引擎与 Hono HTTP 服务。
  */
 import { serve } from '@hono/node-server';
 import { loadLlmConfig, VercelAiLlmGateway } from '@devbrain/ai-core';
-import { assertSafeBindConfig, loadConfig } from './config.js';
+import {
+  assertSafeBindConfig,
+  loadConfig,
+  loadServerEnvFiles,
+} from './config.js';
 import { createDatabase } from './db/client.js';
 import { ServerRepository } from './db/repositories.js';
 import { createApp } from './app.js';
+import { DevBrainScheduler } from './scheduler/scheduler.js';
+import { AgentOrchestrator } from './services/orchestrator.js';
 import { WikiStore } from './wiki/wiki-store.js';
 
 async function main(): Promise<void> {
+  const loadedEnvFiles = loadServerEnvFiles();
+  if (loadedEnvFiles.length > 0) {
+    console.log(`[devbrain-server] loaded env files: ${loadedEnvFiles.join(', ')}`);
+  }
+
   const config = loadConfig();
   assertSafeBindConfig(config);
 
@@ -22,15 +33,23 @@ async function main(): Promise<void> {
   await wikiStore.init();
 
   const llmGateway = new VercelAiLlmGateway(loadLlmConfig());
+  const orchestrator = new AgentOrchestrator(repo, wikiStore, llmGateway);
+  const scheduler = new DevBrainScheduler({
+    userId: config.defaultUserId,
+    repo,
+    orchestrator,
+  });
 
   const app = createApp({
     config,
     repo,
     wikiStore,
     llmGateway,
+    orchestrator,
+    scheduler,
   });
 
-  serve(
+  const server = serve(
     {
       fetch: app.fetch,
       port: config.port,
@@ -40,8 +59,19 @@ async function main(): Promise<void> {
       console.log(
         `[devbrain-server] listening on http://${config.host}:${info.port} (dataDir=${config.dataDir})`,
       );
+      scheduler.start();
     },
   );
+
+  // 优雅退出：先停掉 node-cron 调度任务，再关闭 HTTP 监听句柄
+  const shutdown = () => {
+    scheduler.stop();
+    server.close(() => {
+      process.exit(0);
+    });
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 }
 
 main().catch((err) => {

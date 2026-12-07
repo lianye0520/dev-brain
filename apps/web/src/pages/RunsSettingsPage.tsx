@@ -19,7 +19,11 @@ import type {
   NotifierType,
 } from '@devbrain/shared';
 import type { ToastNotice } from '../components/AppShell.js';
-import { ApiError, type DevBrainApiClient } from '../lib/api-client.js';
+import {
+  ApiError,
+  type DevBrainApiClient,
+  type SchedulerHealthStatus,
+} from '../lib/api-client.js';
 import {
   saveConnectionConfig,
   type ConnectionConfig,
@@ -53,9 +57,12 @@ export function RunsSettingsPage({
   const [serverUrl, setServerUrl] = useState(connection.serverUrl);
   const [accessToken, setAccessToken] = useState(connection.accessToken);
 
-  // 服务端配置状态
+  // 服务端配置与调度器状态
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [schedulerStatus, setSchedulerStatus] =
+    useState<SchedulerHealthStatus | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [testingNotify, setTestingNotify] = useState(false);
 
   const loadRuns = useCallback(
     async (filter: RunTypeFilter) => {
@@ -82,8 +89,14 @@ export function RunsSettingsPage({
 
   const loadSettings = useCallback(async () => {
     try {
-      const data = await client.getSettings();
+      const [data, healthRes] = await Promise.all([
+        client.getSettings(),
+        client.health().catch(() => null),
+      ]);
       setSettings(data);
+      if (healthRes?.scheduler) {
+        setSchedulerStatus(healthRes.scheduler);
+      }
     } catch (err) {
       if (!(err instanceof ApiError && err.status === 401)) {
         onNotify({
@@ -131,9 +144,13 @@ export function RunsSettingsPage({
     try {
       const updated = await client.updateSettings(settings);
       setSettings(updated);
+      const healthRes = await client.health().catch(() => null);
+      if (healthRes?.scheduler) {
+        setSchedulerStatus(healthRes.scheduler);
+      }
       onNotify({
         type: 'success',
-        message: '服务端设置已保存。',
+        message: '服务端设置已保存，定时调度规则已即时热重载。',
       });
     } catch (err) {
       onNotify({
@@ -142,6 +159,26 @@ export function RunsSettingsPage({
       });
     } finally {
       setSavingSettings(false);
+    }
+  }
+
+  /** 发送一次即时测试通知，直接验证表单里填写的飞书/Bark/Webhook 地址与密钥 */
+  async function handleTestNotify() {
+    if (!settings) return;
+    setTestingNotify(true);
+    try {
+      const res = await client.testNotify(settings.notifier);
+      onNotify({
+        type: 'success',
+        message: `测试推送已发送（渠道：${res.channel}），请留意手机或飞书通知。`,
+      });
+    } catch (err) {
+      onNotify({
+        type: 'error',
+        message: err instanceof Error ? err.message : '测试推送发送失败',
+      });
+    } finally {
+      setTestingNotify(false);
     }
   }
 
@@ -400,9 +437,31 @@ export function RunsSettingsPage({
               className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-5"
             >
               <div className="space-y-3">
-                <h2 className="text-sm font-semibold text-slate-900">
-                  每日定时调度策略
-                </h2>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    每日定时调度策略
+                  </h2>
+                  {schedulerStatus && (
+                    <span
+                      className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full border ${
+                        schedulerStatus.running
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-slate-50 text-slate-500 border-slate-200'
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          schedulerStatus.running
+                            ? 'bg-emerald-500'
+                            : 'bg-slate-400'
+                        }`}
+                      />
+                      {schedulerStatus.running
+                        ? `调度器运行中 · ${schedulerStatus.timezone}`
+                        : '调度器未运行'}
+                    </span>
+                  )}
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -471,7 +530,7 @@ export function RunsSettingsPage({
                       晚间未审阅手机推送通道
                     </h2>
                     <p className="text-xs text-slate-400">
-                      定时调度与实时测试推送将在 Phase 5 启用执行器，此处可先预设参数。
+                      保存配置后 Cron 调度器会即时热重载；若当天仍有 pending 草稿未审阅，将自动推送一次提醒，同日不重复打扰。
                     </p>
                   </div>
                   <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
@@ -674,7 +733,15 @@ export function RunsSettingsPage({
                 </label>
               </div>
 
-              <div className="flex justify-end pt-2">
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => void handleTestNotify()}
+                  disabled={testingNotify || settings.notifier.type === 'none'}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 active:scale-[0.98] transition disabled:opacity-50 cursor-pointer"
+                >
+                  {testingNotify ? '发送中...' : '发送测试通知'}
+                </button>
                 <button
                   type="submit"
                   disabled={savingSettings}

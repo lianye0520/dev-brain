@@ -3,7 +3,34 @@
  * 负责解析端口、监听地址、本地数据目录（SQLite + Wiki Git 仓库）以及鉴权 Token，
  * 并在绑定到非本机回环地址（如 0.0.0.0 暴露公网）时强制校验鉴权配置是否就绪。
  */
+import fs from 'node:fs';
 import path from 'node:path';
+
+/**
+ * 自动从当前工作目录及 Monorepo 根目录加载 `.env` 文件（使用 Node 24 内置 `process.loadEnvFile`）。
+ * 说明：按 `[cwd/.env, cwd/../../.env]` 顺序检测并去重；已显式注入到 `process.env` 的外部环境变量不会被覆盖。
+ */
+export function loadServerEnvFiles(cwd: string = process.cwd()): string[] {
+  const candidates = [
+    path.resolve(cwd, '.env'),
+    path.resolve(cwd, '..', '..', '.env'),
+  ];
+  const seen = new Set<string>();
+  const loaded: string[] = [];
+
+  for (const filePath of candidates) {
+    if (seen.has(filePath)) {
+      continue;
+    }
+    seen.add(filePath);
+    if (fs.existsSync(filePath)) {
+      process.loadEnvFile(filePath);
+      loaded.push(filePath);
+    }
+  }
+
+  return loaded;
+}
 
 /** 服务端运行时配置结构 */
 export interface ServerConfig {

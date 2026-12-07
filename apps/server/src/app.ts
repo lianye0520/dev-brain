@@ -22,6 +22,7 @@ import {
   DateStringSchema,
   IngestSegmentsRequestSchema,
   ManualIngestRequestSchema,
+  NotifierConfigSchema,
   SubmitReviewRequestSchema,
   UpdateDraftCardRequestSchema,
   type RevertResult,
@@ -30,6 +31,11 @@ import type { ServerConfig } from './config.js';
 import type { ServerRepository } from './db/repositories.js';
 import { HttpError } from './errors.js';
 import { createTokenAuthMiddleware } from './middleware/auth.js';
+import { dispatchNotification } from './notifiers/notifiers.js';
+import {
+  validateScheduleConfig,
+  type DevBrainScheduler,
+} from './scheduler/scheduler.js';
 import {
   ingestManualInput,
   ManualIngestFetchError,
@@ -41,12 +47,18 @@ const GenerateBriefingBodySchema = z.object({
   date: DateStringSchema.optional(),
 });
 
+const TestNotifyBodySchema = z.object({
+  notifier: NotifierConfigSchema.optional(),
+});
+
 /** createApp 依赖注入参数，便于单元测试直接传入临时库、Mock LLM 网关与 Mock fetch */
 export interface AppDeps {
   config: ServerConfig;
   repo: ServerRepository;
   wikiStore: WikiStore;
   llmGateway?: LlmGateway;
+  orchestrator?: AgentOrchestrator;
+  scheduler?: DevBrainScheduler;
   fetcher?: typeof fetch;
 }
 
@@ -54,9 +66,10 @@ export interface AppDeps {
  * 构建并返回配置完整的 Hono 实例（不直接绑定端口，方便 app.request 集成测试复用）。
  */
 export function createApp(deps: AppDeps): Hono {
-  const { config, repo, wikiStore, fetcher } = deps;
+  const { config, repo, wikiStore, fetcher, scheduler } = deps;
   const gateway = deps.llmGateway ?? new VercelAiLlmGateway(loadLlmConfig());
-  const orchestrator = new AgentOrchestrator(repo, wikiStore, gateway);
+  const orchestrator =
+    deps.orchestrator ?? new AgentOrchestrator(repo, wikiStore, gateway);
 
   const app = new Hono();
   const userId = config.defaultUserId;
@@ -94,12 +107,13 @@ export function createApp(deps: AppDeps): Hono {
     );
   });
 
-  /** 公开健康检查端点，用于容器探活与本机连通性确认 */
+  /** 公开健康检查端点，用于容器探活、本机连通性确认以及暴露当前定时调度器运行状态 */
   app.get('/api/health', (c) => {
     return c.json({
       ok: true,
       service: 'devbrain-server',
       time: new Date().toISOString(),
+      ...(scheduler ? { scheduler: scheduler.getStatus() } : {}),
     });
   });
 
@@ -258,12 +272,41 @@ export function createApp(deps: AppDeps): Hono {
     return c.json(repo.getSettings(userId));
   });
 
-  /** 更新系统设置（定时策略、兜底推送与 Git 远端备份） */
+  /** 更新系统设置（定时策略、兜底推送与 Git 远端备份），保存前校验 Cron 与时区并热重载调度器 */
   app.put('/api/settings', webAuth, async (c) => {
     const body = await c.req.json();
     const parsed = AppSettingsSchema.parse(body);
+    validateScheduleConfig(parsed.schedule);
     const updated = repo.updateSettings(userId, parsed);
+    scheduler?.reload(updated.schedule);
     return c.json(updated);
+  });
+
+  /** 发送一次即时测试通知（支持传入未保存的表单 notifier 预览配置，默认读取已保存配置） */
+  app.post('/api/settings/test-notify', webAuth, async (c) => {
+    const rawText = await c.req.text();
+    const body = rawText.trim() ? JSON.parse(rawText) : {};
+    const parsed = TestNotifyBodySchema.parse(body);
+    const notifier = parsed.notifier ?? repo.getSettings(userId).notifier;
+    const base = notifier.publicBaseUrl?.trim().replace(/\/+$/, '');
+    const linkUrl = base ? `${base}/` : undefined;
+
+    const result = await dispatchNotification(
+      notifier,
+      {
+        event: 'test',
+        title: 'DevBrain 推送测试',
+        body: '如果你收到这条消息，说明晚间未审阅兜底推送通道已连通。',
+        linkUrl,
+      },
+      fetcher,
+    );
+
+    return c.json({
+      ok: true,
+      channel: result.channel,
+      sentAt: result.sentAt,
+    });
   });
 
   /**
