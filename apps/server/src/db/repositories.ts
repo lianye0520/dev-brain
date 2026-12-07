@@ -975,6 +975,30 @@ export class ServerRepository {
     return this.mapAgentRunRow(updated, steps);
   }
 
+  /**
+   * 服务端重启自愈清理：
+   * 若上一次运行期间进程意外中断，可能会把某条 agent_runs 永远遗留在 running 状态。
+   * 启动时统一将其标记为 failed，避免前端追踪列表长期显示假运行态。
+   */
+  failOrphanedRunningRuns(
+    userId: string,
+    reason = 'Server restarted while agent run was in progress',
+  ): number {
+    const now = new Date().toISOString();
+    const updated = this.db
+      .update(agentRuns)
+      .set({
+        status: 'failed',
+        errorMessage: reason,
+        finishedAt: now,
+      })
+      .where(and(eq(agentRuns.userId, userId), eq(agentRuns.status, 'running')))
+      .returning({ id: agentRuns.id })
+      .all();
+
+    return updated.length;
+  }
+
   /** 列出近期 Agent 运行记录（按时间倒序） */
   listAgentRuns(
     userId: string,

@@ -28,6 +28,12 @@ async function main(): Promise<void> {
 
   const dbHandle = createDatabase(config.dbPath);
   const repo = new ServerRepository(dbHandle.db);
+  const cleanedRuns = repo.failOrphanedRunningRuns(config.defaultUserId);
+  if (cleanedRuns > 0) {
+    console.warn(
+      `[devbrain-server] marked ${cleanedRuns} orphaned running agent run(s) as failed after restart`,
+    );
+  }
 
   const wikiStore = new WikiStore(config.wikiDir);
   await wikiStore.init();

@@ -13,7 +13,7 @@
     "@devbrain/ai-core": "workspace:*",
     "@devbrain/shared": "workspace:*",
     "@hono/node-server": "^1.14.0",
-    "better-sqlite3": "^11.9.0",
+    "better-sqlite3": "^12.11.1",
     "drizzle-orm": "^0.41.0",
     "hono": "^4.7.0",
     "node-cron": "^3.0.3",
