@@ -1,0 +1,126 @@
+/**
+ * 全局样式与 Markdown 排版规则（Tailwind CSS v4）。
+ * 采用冷静克制的浅色工作台配色（slate 底色 + emerald 单一主强调色），兼顾桌面端批量审阅与手机端睡前阅读舒适度。
+ */
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100dvh;
+  }
+}
+
+/* 词条与草稿卡片 Markdown 阅读排版样式 */
+.devbrain-prose {
+  color: #334155;
+  font-size: 0.9375rem;
+  line-height: 1.7;
+}
+
+.devbrain-prose h1,
+.devbrain-prose h2,
+.devbrain-prose h3 {
+  color: #0f172a;
+  font-weight: 600;
+  margin-top: 1.25em;
+  margin-bottom: 0.5em;
+  line-height: 1.35;
+}
+
+.devbrain-prose h1 {
+  font-size: 1.35rem;
+}
+
+.devbrain-prose h2 {
+  font-size: 1.075rem;
+  padding-bottom: 0.25rem;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.devbrain-prose h3 {
+  font-size: 0.975rem;
+}
+
+.devbrain-prose p {
+  margin: 0.65em 0;
+}
+
+.devbrain-prose ul,
+.devbrain-prose ol {
+  margin: 0.65em 0;
+  padding-left: 1.35rem;
+}
+
+.devbrain-prose ul {
+  list-style-type: disc;
+}
+
+.devbrain-prose ol {
+  list-style-type: decimal;
+}
+
+.devbrain-prose li {
+  margin: 0.25em 0;
+}
+
+.devbrain-prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.85em;
+  background-color: #f1f5f9;
+  color: #0f172a;
+  padding: 0.12rem 0.35rem;
+  border-radius: 0.3rem;
+}
+
+.devbrain-prose pre {
+  margin: 0.85em 0;
+  padding: 0.85rem 1rem;
+  background-color: #0f172a;
+  color: #e2e8f0;
+  border-radius: 0.625rem;
+  overflow-x: auto;
+  font-size: 0.8125rem;
+  line-height: 1.55;
+}
+
+.devbrain-prose pre code {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+}
+
+.devbrain-prose blockquote {
+  margin: 0.75em 0;
+  padding: 0.25rem 0.85rem;
+  border-left: 3px solid #10b981;
+  background-color: #f8fafc;
+  color: #475569;
+}
+
+.devbrain-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.85em 0;
+  font-size: 0.875rem;
+}
+
+.devbrain-prose th,
+.devbrain-prose td {
+  border: 1px solid #e2e8f0;
+  padding: 0.45rem 0.65rem;
+  text-align: left;
+}
+
+.devbrain-prose th {
+  background-color: #f8fafc;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.devbrain-prose a {
+  color: #059669;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

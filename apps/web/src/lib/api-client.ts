@@ -1,0 +1,260 @@
+/**
+ * DevBrain 前端强类型 HTTP API 客户端（DevBrainApiClient）。
+ * 复用 @devbrain/shared 的领域类型与服务端全套 REST 接口对齐：
+ * - 自动注入 Bearer Token 与可配置的远程 Server URL；
+ * - 遇到 401 自动触发 onUnauthorized 回调呼出解锁门禁；
+ * - 遇到 409 回滚冲突或 422 链接抓取失败时保留结构化响应体供界面展示明确指引。
+ */
+import type {
+  AgentRun,
+  AgentRunType,
+  AppSettings,
+  CardCategory,
+  DailyBriefing,
+  DraftCard,
+  ManualIngestRequest,
+  RevertResult,
+  SubmitReviewRequest,
+  UpdateDraftCardRequest,
+  WikiCommitRecord,
+  WikiDiffResult,
+  WikiPage,
+  WikiSearchHit,
+} from '@devbrain/shared';
+import {
+  normalizeServerUrl,
+  type ConnectionConfig,
+} from './connection.js';
+
+/** 携带 HTTP 状态码和服务端结构化报错体的前端请求异常 */
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+    public readonly body?: unknown,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+export interface GenerateBriefingApiResponse {
+  briefing: DailyBriefing;
+  generatedCardCount: number;
+  processedSegmentCount: number;
+  run: AgentRun | null;
+}
+
+export interface SubmitReviewApiResponse {
+  compiled: boolean;
+  compiledCardIds: string[];
+  commitHash: string | null;
+  changedFiles: string[];
+  run: AgentRun | null;
+  briefing: DailyBriefing;
+}
+
+export interface ManualIngestApiResponse {
+  accepted: number;
+  deduplicated: number;
+  segmentId?: string;
+  title?: string;
+}
+
+export type WikiPagesApiResponse =
+  | { mode: 'list'; pages: WikiPage[] }
+  | { mode: 'search'; hits: WikiSearchHit[] };
+
+export interface ApiClientOptions {
+  fetcher?: typeof fetch;
+  onUnauthorized?: () => void;
+}
+
+/**
+ * 封装所有对 DevBrain 服务端的强类型 API 调用。
+ */
+export class DevBrainApiClient {
+  private readonly fetcher: typeof fetch;
+  private readonly onUnauthorized?: () => void;
+
+  constructor(
+    private readonly getConfig: () => ConnectionConfig,
+    options: ApiClientOptions = {},
+  ) {
+    this.fetcher =
+      options.fetcher ??
+      ((input, init) => globalThis.fetch(input, init));
+    this.onUnauthorized = options.onUnauthorized;
+  }
+
+  health() {
+    return this.request<{ ok: boolean; service: string; time: string }>(
+      '/api/health',
+    );
+  }
+
+  getLatestBriefing() {
+    return this.request<{ briefing: DailyBriefing | null }>(
+      '/api/briefings/latest',
+    );
+  }
+
+  getBriefingByDate(date: string) {
+    return this.request<{ briefing: DailyBriefing }>(
+      `/api/briefings/${encodeURIComponent(date)}`,
+    );
+  }
+
+  generateBriefing(date?: string) {
+    return this.request<GenerateBriefingApiResponse>('/api/briefings/generate', {
+      method: 'POST',
+      body: JSON.stringify(date ? { date } : {}),
+    });
+  }
+
+  updateCard(cardId: string, patch: UpdateDraftCardRequest) {
+    return this.request<{ card: DraftCard; briefing: DailyBriefing }>(
+      `/api/cards/${encodeURIComponent(cardId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+  }
+
+  submitReview(briefingId: string, req: SubmitReviewRequest = {}) {
+    return this.request<SubmitReviewApiResponse>(
+      `/api/briefings/${encodeURIComponent(briefingId)}/submit-review`,
+      {
+        method: 'POST',
+        body: JSON.stringify(req),
+      },
+    );
+  }
+
+  ingestManual(input: ManualIngestRequest) {
+    return this.request<ManualIngestApiResponse>('/api/ingest/manual', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  listWikiPages(params: { category?: CardCategory; q?: string } = {}) {
+    const qs = new URLSearchParams();
+    if (params.category) qs.set('category', params.category);
+    if (params.q && params.q.trim()) qs.set('q', params.q.trim());
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return this.request<WikiPagesApiResponse>(`/api/wiki/pages${suffix}`);
+  }
+
+  getWikiPage(pagePath: string) {
+    const qs = new URLSearchParams({ path: pagePath });
+    return this.request<{ page: WikiPage }>(`/api/wiki/page?${qs.toString()}`);
+  }
+
+  getWikiIndex() {
+    return this.request<{ content: string }>('/api/wiki/index');
+  }
+
+  getWikiLog() {
+    return this.request<{ content: string }>('/api/wiki/log');
+  }
+
+  listWikiCommits() {
+    return this.request<{ commits: WikiCommitRecord[] }>('/api/wiki/commits');
+  }
+
+  getWikiCommitDiff(hash: string) {
+    return this.request<WikiDiffResult>(
+      `/api/wiki/commits/${encodeURIComponent(hash)}/diff`,
+    );
+  }
+
+  revertWikiCommit(hash: string) {
+    return this.request<RevertResult>(
+      `/api/wiki/commits/${encodeURIComponent(hash)}/revert`,
+      { method: 'POST' },
+    );
+  }
+
+  listRuns(params: { runType?: AgentRunType; limit?: number } = {}) {
+    const qs = new URLSearchParams();
+    if (params.runType) qs.set('runType', params.runType);
+    if (params.limit !== undefined) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return this.request<{ runs: AgentRun[] }>(`/api/runs${suffix}`);
+  }
+
+  getRun(runId: string) {
+    return this.request<{ run: AgentRun }>(
+      `/api/runs/${encodeURIComponent(runId)}`,
+    );
+  }
+
+  getSettings() {
+    return this.request<AppSettings>('/api/settings');
+  }
+
+  updateSettings(settings: AppSettings) {
+    return this.request<AppSettings>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify(settings),
+    });
+  }
+
+  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const config = this.getConfig();
+    const baseUrl = normalizeServerUrl(config.serverUrl);
+    const url = baseUrl ? `${baseUrl}${path}` : path;
+
+    const headers: Record<string, string> = {
+      ...(init.headers as Record<string, string> | undefined),
+    };
+    if (init.body !== undefined && !headers['content-type']) {
+      headers['content-type'] = 'application/json';
+    }
+    if (config.accessToken) {
+      headers.authorization = `Bearer ${config.accessToken}`;
+      headers['x-devbrain-token'] = config.accessToken;
+    }
+
+    const res = await this.fetcher(url, {
+      ...init,
+      headers,
+    });
+
+    const text = await res.text();
+    let parsedBody: unknown = undefined;
+    if (text) {
+      try {
+        parsedBody = JSON.parse(text);
+      } catch {
+        parsedBody = text;
+      }
+    }
+
+    if (res.status === 401) {
+      this.onUnauthorized?.();
+      throw new ApiError(401, '未授权或访问口令无效，请重新验证', parsedBody);
+    }
+
+    if (!res.ok) {
+      const serverMsg =
+        typeof parsedBody === 'object' &&
+        parsedBody !== null &&
+        'error' in parsedBody &&
+        typeof (parsedBody as { error?: unknown }).error === 'string'
+          ? (parsedBody as { error: string }).error
+          : typeof parsedBody === 'object' &&
+              parsedBody !== null &&
+              'message' in parsedBody &&
+              typeof (parsedBody as { message?: unknown }).message === 'string'
+            ? (parsedBody as { message: string }).message
+            : `请求失败 (${res.status})`;
+
+      throw new ApiError(res.status, serverMsg, parsedBody);
+    }
+
+    return parsedBody as T;
+  }
+}

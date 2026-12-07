@@ -7,6 +7,7 @@
  * - /api/settings：系统调度、通知渠道与 Git 远端备份配置
  */
 import { Hono } from 'hono';
+import { cors } from 'hono/cors';
 import { z, ZodError } from 'zod';
 import {
   loadLlmConfig,
@@ -59,6 +60,16 @@ export function createApp(deps: AppDeps): Hono {
 
   const app = new Hono();
   const userId = config.defaultUserId;
+
+  // 允许跨源 PWA 客户端（如手机独立访问或自定义 SERVER_URL）请求 /api/*
+  app.use(
+    '/api/*',
+    cors({
+      origin: '*',
+      allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowHeaders: ['Content-Type', 'Authorization', 'X-DevBrain-Token'],
+    }),
+  );
 
   const apiAuth = createTokenAuthMiddleware(config.apiToken);
   const webAuth = createTokenAuthMiddleware(config.webAccessToken);
