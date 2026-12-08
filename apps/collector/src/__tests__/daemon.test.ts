@@ -283,6 +283,7 @@ describe('CollectorDaemon end-to-end', () => {
     };
 
     const sentSources: string[] = [];
+    const heartbeatBodies: Array<Record<string, unknown>> = [];
     const mockFetch: typeof fetch = async (input, init) => {
       const url = String(input);
       if (url.endsWith('/api/ingest/segments')) {
@@ -297,6 +298,11 @@ describe('CollectorDaemon end-to-end', () => {
             segmentIds: body.segments.map((_, idx) => `seg-${idx}`),
           }),
           { status: 200 },
+        );
+      }
+      if (url.endsWith('/api/collector/heartbeat')) {
+        heartbeatBodies.push(
+          JSON.parse(String(init?.body)) as Record<string, unknown>,
         );
       }
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
@@ -323,5 +329,22 @@ describe('CollectorDaemon end-to-end', () => {
     expect(summary.newSegments).toBe(1);
     expect(summary.accepted).toBe(1);
     expect(sentSources).toEqual(['trae']);
+
+    // 心跳应附带按适配器粒度的本地探测快照（文件计数与最新修改时间）
+    expect(heartbeatBodies.length).toBeGreaterThanOrEqual(1);
+    const probes = heartbeatBodies.at(-1)?.adapterProbes as Array<{
+      source: string;
+      detected: boolean;
+      sessionFileCount: number;
+      latestFileAt: string | null;
+    }>;
+    expect(probes).toHaveLength(2);
+    const traeProbe = probes.find((p) => p.source === 'trae');
+    const wbProbe = probes.find((p) => p.source === 'workbuddy');
+    expect(traeProbe?.detected).toBe(true);
+    expect(traeProbe?.sessionFileCount).toBe(1);
+    expect(traeProbe?.latestFileAt).toBeTruthy();
+    expect(wbProbe?.sessionFileCount).toBe(1);
+    expect(wbProbe?.latestFileAt).toBeTruthy();
   });
 });

@@ -15,6 +15,7 @@ import {
   type LlmGateway,
 } from '@devbrain/ai-core';
 import {
+  type AdapterProbeSnapshot,
   AgentRunTypeSchema,
   AppSettingsSchema,
   CardCategorySchema,
@@ -38,6 +39,7 @@ import {
   validateScheduleConfig,
   type DevBrainScheduler,
 } from './scheduler/scheduler.js';
+import { probeAgentConnections } from './services/agent-probe.js';
 import {
   ingestManualInput,
   ManualIngestFetchError,
@@ -64,6 +66,8 @@ export interface AppDeps {
   orchestrator?: AgentOrchestrator;
   scheduler?: DevBrainScheduler;
   fetcher?: typeof fetch;
+  /** 可选覆盖本机 Agent 目录探测实现，供集成测试构造确定性场景 */
+  probeLocalAgents?: () => Promise<AdapterProbeSnapshot[]>;
 }
 
 /**
@@ -143,6 +147,18 @@ export function createApp(deps: AppDeps): Hono {
     const status = repo.saveCollectorHeartbeat(userId, parsed);
 
     return c.json({ ok: true, status });
+  });
+
+  /** 实时探测本机 Coding Agent（Codex / Gemini / Trae CN / WorkBuddy）连接与日志接入状态 */
+  app.get('/api/agents/probe', webAuth, async (c) => {
+    const collector = repo.getCollectorStatus(userId);
+    const segmentStats = repo.getSegmentStatsBySource(userId);
+    const result = await probeAgentConnections({
+      collector,
+      segmentStats,
+      localProbe: deps.probeLocalAgents,
+    });
+    return c.json(result);
   });
 
   /** Web 端手动投喂文章链接或学习笔记片段接口（使用 WEB_ACCESS_TOKEN 鉴权） */

@@ -178,4 +178,52 @@ describe('DevBrainApiClient', () => {
     expect(res.rewritten.title).toBe('精简重写标题');
     expect(res.proposals).toHaveLength(1);
   });
+
+  it('calls GET /api/agents/probe and returns structured probe results', async () => {
+    const mockFetch: typeof fetch = async (input, init) => {
+      expect(String(input)).toBe('/api/agents/probe');
+      expect(init?.method ?? 'GET').toBe('GET');
+      return new Response(
+        JSON.stringify({
+          probedAt: '2026-12-08T09:30:00.000Z',
+          probeOrigin: 'server_local',
+          collectorOnline: true,
+          collector: {
+            lastHeartbeatAt: '2026-12-08T09:29:00.000Z',
+            lastSyncAt: '2026-12-08T09:28:00.000Z',
+            hostname: 'mac-dev',
+            collectorVersion: '0.1.0',
+            activeAdapters: ['codex', 'gemini'],
+            queuedCount: 0,
+          },
+          agents: [
+            {
+              source: 'trae',
+              label: 'Trae CN',
+              status: 'detected_unwatched',
+              adapterEnabled: false,
+              detectedOnHost: true,
+              sessionFileCount: 6,
+              latestFileAt: '2026-12-08T09:00:00.000Z',
+              paths: ['~/.trae-cn/memory/projects'],
+              pendingSegments: 0,
+              doneSegments: 10,
+              lastIngestedAt: '2026-12-08T08:00:00.000Z',
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    };
+
+    const client = new DevBrainApiClient(
+      () => ({ serverUrl: '', accessToken: '' }),
+      { fetcher: mockFetch },
+    );
+
+    const probe = await client.probeAgents();
+    expect(probe.probeOrigin).toBe('server_local');
+    expect(probe.agents[0]?.source).toBe('trae');
+    expect(probe.agents[0]?.status).toBe('detected_unwatched');
+  });
 });

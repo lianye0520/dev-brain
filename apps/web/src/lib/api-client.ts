@@ -6,6 +6,7 @@
  * - 遇到 409 回滚冲突或 422 链接抓取失败时保留结构化响应体供界面展示明确指引。
  */
 import type {
+  AgentProbeResponse,
   AgentRun,
   AgentRunType,
   AppSettings,
@@ -243,6 +244,11 @@ export class DevBrainApiClient {
       method: 'POST',
       body: JSON.stringify(notifier ? { notifier } : {}),
     });
+  }
+
+  /** 实时探测本机 Coding Agent 连接、目录存在性与入库统计 */
+  probeAgents() {
+    return this.request<AgentProbeResponse>('/api/agents/probe');
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {

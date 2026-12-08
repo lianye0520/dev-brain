@@ -137,6 +137,7 @@ export function App() {
             connectionRef.current = next;
           }}
           onSettingsUpdated={handleSettingsUpdated}
+          onCollectorUpdated={setCollectorStatus}
           onNotify={notify}
         />
       )}

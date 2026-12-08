@@ -4,12 +4,14 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  AgentProbeResponseSchema,
   AgentRunSchema,
   AppSettingsSchema,
   applyStyleTuningProposals,
   BriefingStyleConfigSchema,
   CardCategorySchema,
   CardRewriteRequestSchema,
+  CollectorHeartbeatSchema,
   createWikiPathSchema,
   DEFAULT_BRIEFING_STYLE,
   DEFAULT_KNOWLEDGE_CATEGORIES,
@@ -333,6 +335,67 @@ describe('@devbrain/shared schemas', () => {
       expect(
         merged.categories.some((c) => c.slug === 'non-existent'),
       ).toBe(false);
+    });
+  });
+
+  describe('AgentProbe schemas', () => {
+    it('supports backward-compatible CollectorHeartbeatSchema and validates AgentProbeResponseSchema', () => {
+      // 旧版采集器心跳不含 adapterProbes，必须仍可通过校验
+      const legacyHeartbeat = CollectorHeartbeatSchema.parse({
+        collectorVersion: '0.1.0',
+        hostname: 'macbook-local',
+        activeAdapters: ['codex', 'gemini'],
+        queuedCount: 0,
+      });
+      expect(legacyHeartbeat.adapterProbes).toBeUndefined();
+
+      const modernHeartbeat = CollectorHeartbeatSchema.parse({
+        collectorVersion: '0.1.0',
+        hostname: 'macbook-local',
+        activeAdapters: ['codex', 'gemini', 'trae', 'workbuddy'],
+        queuedCount: 1,
+        adapterProbes: [
+          {
+            source: 'trae',
+            detected: true,
+            watchPaths: ['~/.trae-cn/memory/projects'],
+            matchedPaths: ['~/.trae-cn/memory/projects'],
+            sessionFileCount: 5,
+            latestFileAt: '2026-12-08T09:00:00.000Z',
+          },
+        ],
+      });
+      expect(modernHeartbeat.adapterProbes).toHaveLength(1);
+
+      const probeResp = AgentProbeResponseSchema.parse({
+        probedAt: '2026-12-08T09:30:00.000Z',
+        probeOrigin: 'collector',
+        collectorOnline: true,
+        collector: {
+          lastHeartbeatAt: '2026-12-08T09:29:50.000Z',
+          lastSyncAt: '2026-12-08T09:29:50.000Z',
+          hostname: 'macbook-local',
+          collectorVersion: '0.1.0',
+          activeAdapters: ['trae'],
+          queuedCount: 0,
+        },
+        agents: [
+          {
+            source: 'trae',
+            label: 'Trae CN',
+            status: 'connected',
+            adapterEnabled: true,
+            detectedOnHost: true,
+            sessionFileCount: 5,
+            latestFileAt: '2026-12-08T09:00:00.000Z',
+            paths: ['~/.trae-cn/memory/projects'],
+            pendingSegments: 2,
+            doneSegments: 8,
+            lastIngestedAt: '2026-12-08T09:10:00.000Z',
+          },
+        ],
+      });
+      expect(probeResp.agents[0]?.status).toBe('connected');
     });
   });
 });

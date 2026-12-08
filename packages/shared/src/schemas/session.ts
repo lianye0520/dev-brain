@@ -5,6 +5,10 @@
  */
 import { z } from 'zod';
 
+/** 本机支持的 Coding Agent 来源标识（不含网页手动投喂 manual） */
+export const AgentSourceSchema = z.enum(['codex', 'gemini', 'trae', 'workbuddy']);
+export type AgentSource = z.infer<typeof AgentSourceSchema>;
+
 /** 会话或知识片段的采集来源 */
 export const SessionSourceSchema = z.enum([
   'codex',
@@ -89,6 +93,17 @@ export const ManualIngestRequestSchema = z
   .refine((v) => Boolean(v.url || v.text), 'Either url or text is required');
 export type ManualIngestRequest = z.infer<typeof ManualIngestRequestSchema>;
 
+/** 单个本地 Coding Agent 适配器的目录存在性与会话文件探测快照（脱敏仅保留相对 ~ 的路径） */
+export const AdapterProbeSnapshotSchema = z.object({
+  source: AgentSourceSchema,
+  detected: z.boolean(),
+  watchPaths: z.array(z.string()),
+  matchedPaths: z.array(z.string()),
+  sessionFileCount: z.number().int().min(0),
+  latestFileAt: z.string().datetime().nullable(),
+});
+export type AdapterProbeSnapshot = z.infer<typeof AdapterProbeSnapshotSchema>;
+
 /** 本地采集守护进程定期上报给服务端的心跳状态，用于在 Web 页展示在线与同步情况 */
 export const CollectorHeartbeatSchema = z.object({
   collectorVersion: z.string().min(1),
@@ -96,5 +111,7 @@ export const CollectorHeartbeatSchema = z.object({
   activeAdapters: z.array(z.string()),
   queuedCount: z.number().int().min(0),
   lastSyncAt: z.string().datetime().optional(),
+  // 保持可选，确保升级前已在本机运行的旧版采集器心跳仍可兼容通过校验
+  adapterProbes: z.array(AdapterProbeSnapshotSchema).optional(),
 });
 export type CollectorHeartbeat = z.infer<typeof CollectorHeartbeatSchema>;

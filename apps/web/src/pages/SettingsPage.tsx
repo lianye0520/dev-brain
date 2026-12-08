@@ -16,9 +16,11 @@ import type {
   AppSettings,
   BriefingDetailLevel,
   BriefingTone,
+  CollectorStatus,
   KnowledgeCategoryConfig,
   NotifierType,
 } from '@devbrain/shared';
+import { AgentProbePanel } from '../components/AgentProbePanel.js';
 import type { ToastNotice } from '../components/AppShell.js';
 import { CategoryModal } from '../components/CategoryModal.js';
 import {
@@ -37,6 +39,7 @@ interface SettingsPageProps {
   connection: ConnectionConfig;
   onUpdateConnection: (next: ConnectionConfig) => void;
   onSettingsUpdated?: (settings: AppSettings) => void;
+  onCollectorUpdated?: (status: CollectorStatus) => void;
   onNotify: (notice: ToastNotice) => void;
 }
 
@@ -66,6 +69,7 @@ export function SettingsPage({
   connection,
   onUpdateConnection,
   onSettingsUpdated,
+  onCollectorUpdated,
   onNotify,
 }: SettingsPageProps) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -290,16 +294,32 @@ export function SettingsPage({
     });
   }
 
+  const handleCollectorUpdated = useCallback(
+    (nextStatus: CollectorStatus) => {
+      onCollectorUpdated?.(nextStatus);
+      setSettings((prev) =>
+        prev ? { ...prev, collectorStatus: nextStatus } : prev,
+      );
+    },
+    [onCollectorUpdated],
+  );
+
   return (
     <div className="max-w-3xl space-y-8">
       <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-zinc-950">
         系统设置
       </h1>
 
+      <AgentProbePanel
+        client={client}
+        onCollectorUpdated={handleCollectorUpdated}
+        onNotify={onNotify}
+      />
+
       {settings && (
         <>
           {/* 1. 知识目录（精简单层列表 + 弹窗新建/编辑） */}
-          <section className="space-y-3.5">
+          <section className="border-t border-zinc-200/80 pt-7 space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold tracking-tight text-zinc-950">
                 知识目录

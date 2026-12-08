@@ -9,7 +9,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import chokidar, { type FSWatcher } from 'chokidar';
-import type { NormalizedSessionSegment } from '@devbrain/shared';
+import {
+  AgentSourceSchema,
+  type AdapterProbeSnapshot,
+  type AgentSource,
+  type NormalizedSessionSegment,
+} from '@devbrain/shared';
 import type { CollectorAdapter } from '../adapters/types.js';
 import type { CollectorConfig } from '../config.js';
 import type { LocalSanitizer } from '../sanitizer/sanitizer.js';
@@ -43,6 +48,7 @@ export class CollectorDaemon {
   private readonly fileDebounceTimers = new Map<string, NodeJS.Timeout>();
   private scanInFlight: Promise<FlushSummary> | null = null;
   private lastSyncAt: string | undefined;
+  private lastAdapterProbes: AdapterProbeSnapshot[] | undefined;
 
   constructor(private readonly deps: CollectorDaemonDeps) {}
 
@@ -155,9 +161,15 @@ export class CollectorDaemon {
     const lookbackDays = this.deps.config.initialLookbackDays ?? 0;
     const lookbackCutoffMs =
       lookbackDays > 0 ? Date.now() - lookbackDays * 86_400_000 : 0;
+    const discoveredFilesBySource = new Map<AgentSource, string[]>();
 
     for (const adapter of this.deps.adapters) {
       const files = await adapter.discoverFiles();
+      const parsedSource = AgentSourceSchema.safeParse(adapter.source);
+      if (parsedSource.success) {
+        const existing = discoveredFilesBySource.get(parsedSource.data) ?? [];
+        discoveredFilesBySource.set(parsedSource.data, [...existing, ...files]);
+      }
       for (const filePath of files) {
         const prevCursor = this.deps.stateStore.get(filePath);
         // 冷启动回溯护栏：首次遇到且早于窗口期的历史老文件先跳过（不写入游标，日后继续在该文件聊天时会自动纳入）
@@ -245,6 +257,11 @@ export class CollectorDaemon {
       }
     }
 
+    // 复用本轮扫描已发现的文件清单更新各适配器连接快照，避免重复遍历目录
+    this.lastAdapterProbes = await this.collectAdapterProbes(
+      discoveredFilesBySource,
+    );
+
     // 顺序护栏：先持久化离线队列，再持久化已读游标，保证崩溃后宁可重复扫描（服务端会幂等去重）也不会漏采
     if (queueDirty) {
       await this.deps.offlineQueue.save();
@@ -284,19 +301,85 @@ export class CollectorDaemon {
     };
   }
 
+  private async collectAdapterProbes(
+    discoveredFilesBySource?: Map<AgentSource, string[]>,
+  ): Promise<AdapterProbeSnapshot[]> {
+    const homeDir = os.homedir();
+    const snapshots: AdapterProbeSnapshot[] = [];
+
+    for (const adapter of this.deps.adapters) {
+      const parsedSource = AgentSourceSchema.safeParse(adapter.source);
+      if (!parsedSource.success) continue;
+      const source = parsedSource.data;
+
+      const rawWatchPaths = adapter.watchPaths();
+      const matchedPaths: string[] = [];
+      for (const wp of rawWatchPaths) {
+        if (await exists(wp)) {
+          matchedPaths.push(shortenHomePath(wp, homeDir));
+        }
+      }
+
+      const files =
+        discoveredFilesBySource?.get(source) ??
+        (await adapter.discoverFiles().catch(() => []));
+
+      let latestMtimeMs = 0;
+      for (const filePath of files) {
+        try {
+          const stat = await fs.stat(filePath);
+          if (stat.mtimeMs > latestMtimeMs) {
+            latestMtimeMs = stat.mtimeMs;
+          }
+        } catch {
+          // 文件在探测瞬间被删除或权限受限时忽略，继续统计其余文件
+        }
+      }
+
+      snapshots.push({
+        source,
+        detected: matchedPaths.length > 0 || files.length > 0,
+        watchPaths: rawWatchPaths.map((wp) => shortenHomePath(wp, homeDir)),
+        matchedPaths,
+        sessionFileCount: files.length,
+        latestFileAt:
+          latestMtimeMs > 0 ? new Date(latestMtimeMs).toISOString() : null,
+      });
+    }
+
+    return snapshots;
+  }
+
   private async sendHeartbeatSafe(): Promise<void> {
     try {
+      const adapterProbes =
+        this.lastAdapterProbes ?? (await this.collectAdapterProbes());
+      this.lastAdapterProbes = adapterProbes;
+
       await this.deps.serverClient.sendHeartbeat({
         collectorVersion: this.deps.config.collectorVersion,
         hostname: this.deps.hostname ?? os.hostname(),
         activeAdapters: this.deps.adapters.map((a) => a.name),
         queuedCount: this.deps.offlineQueue.size(),
         ...(this.lastSyncAt ? { lastSyncAt: this.lastSyncAt } : {}),
+        ...(adapterProbes.length > 0 ? { adapterProbes } : {}),
       });
     } catch {
       // 服务端离线时静默容错，待下次心跳或补发时再同步状态
     }
   }
+}
+
+function shortenHomePath(targetPath: string, homeDir: string): string {
+  const normalizedHome = homeDir.replace(/[\\/]+$/, '');
+  if (targetPath === normalizedHome) return '~';
+  if (
+    targetPath.startsWith(`${normalizedHome}/`) ||
+    targetPath.startsWith(`${normalizedHome}\\`)
+  ) {
+    return `~${targetPath.slice(normalizedHome.length)}`;
+  }
+  return targetPath;
 }
 
 async function exists(targetPath: string): Promise<boolean> {

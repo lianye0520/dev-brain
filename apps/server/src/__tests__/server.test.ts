@@ -12,6 +12,7 @@ import { createDatabase, type DatabaseHandle } from '../db/client.js';
 import { ServerRepository } from '../db/repositories.js';
 import { createApp } from '../app.js';
 import { WikiStore } from '../wiki/wiki-store.js';
+import { probeLocalAgentDirectories } from '../services/agent-probe.js';
 
 interface TestHarness {
   config: ServerConfig;
@@ -590,5 +591,134 @@ describe('Server configuration & API integration', () => {
     expect((await reloadRes.json()).briefingStyle).toEqual(
       updatedJson.briefingStyle,
     );
+  });
+
+  it('probes local agent directories cleanly and prioritizes fresh collector heartbeat snapshots in GET /api/agents/probe', async () => {
+    const { config, repo, wikiStore, dir } = await setupHarness();
+    const fakeHome = path.join(dir, 'fake-home');
+
+    // 构造 codex 与 trae 真实临时会话目录（gemini 仅空目录用于测试 watching_empty；workbuddy 不创建用于测试 not_found）
+    const codexFileDir = path.join(fakeHome, '.codex', 'sessions', '2026', '12', '08');
+    await fs.mkdir(codexFileDir, { recursive: true });
+    await fs.writeFile(path.join(codexFileDir, 'rollout-1.jsonl'), '{"type":"session_meta"}\n');
+
+    const geminiRoot = path.join(fakeHome, '.gemini', 'antigravity', 'brain');
+    await fs.mkdir(geminiRoot, { recursive: true });
+
+    const traeSessionDir = path.join(fakeHome, '.trae-cn', 'memory', 'projects', 'mall', '20261208');
+    await fs.mkdir(traeSessionDir, { recursive: true });
+    await fs.writeFile(
+      path.join(traeSessionDir, 'session_memory_abc.jsonl'),
+      '{"intent":"test"}\n',
+    );
+
+    // 写入两条入库分段验证 pending/done 聚合统计
+    const ingested = repo.ingestSegments('local', [
+      {
+        source: 'codex',
+        externalSessionId: 'sess-codex-1',
+        seq: 0,
+        contentHash: 'hash-codex-1',
+        capturedAt: '2026-12-08T08:00:00.000Z',
+        messages: [{ role: 'user', content: 'codex msg' }],
+        redactionMeta: { totalHits: 0, ruleCounts: {} },
+      },
+      {
+        source: 'trae',
+        externalSessionId: 'sess-trae-1',
+        seq: 0,
+        contentHash: 'hash-trae-1',
+        capturedAt: '2026-12-08T08:05:00.000Z',
+        messages: [{ role: 'user', content: 'trae msg' }],
+        redactionMeta: { totalHits: 0, ruleCounts: {} },
+      },
+    ]);
+    const leasedTrae = repo.leaseUndistilledSegments('local', {
+      sources: ['trae'],
+    });
+    repo.completeLeasedSegments(
+      'local',
+      leasedTrae.leaseToken,
+      [ingested.segmentIds[1]!],
+      '2026-12-08T09:00:00.000Z',
+    );
+
+    const app = createApp({
+      config,
+      repo,
+      wikiStore,
+      probeLocalAgents: () =>
+        probeLocalAgentDirectories({ env: {}, homeDir: fakeHome }),
+    });
+
+    // 场景 A：旧版采集器心跳（无 adapterProbes，仅监听 codex 与 gemini）-> 回退 server_local 探测并识别 4 种状态
+    await app.request('/api/collector/heartbeat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        collectorVersion: '0.1.0',
+        hostname: 'macbook-dev',
+        activeAdapters: ['codex', 'gemini'],
+        queuedCount: 0,
+      }),
+    });
+
+    const probeLocalRes = await app.request('/api/agents/probe');
+    expect(probeLocalRes.status).toBe(200);
+    const localJson = await probeLocalRes.json();
+    expect(localJson.probeOrigin).toBe('server_local');
+    expect(localJson.collectorOnline).toBe(true);
+
+    const bySource = Object.fromEntries(
+      localJson.agents.map((a: { source: string }) => [a.source, a]),
+    );
+    expect(bySource.codex.status).toBe('connected');
+    expect(bySource.codex.pendingSegments).toBe(1);
+    expect(bySource.codex.sessionFileCount).toBe(1);
+    expect(bySource.gemini.status).toBe('watching_empty');
+    expect(bySource.trae.status).toBe('detected_unwatched');
+    expect(bySource.trae.doneSegments).toBe(1);
+    expect(bySource.workbuddy.status).toBe('not_found');
+
+    // 场景 B：新版采集器上报含 adapterProbes 的心跳 -> 优先采用 collector 实时探测源
+    await app.request('/api/collector/heartbeat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        collectorVersion: '0.1.0',
+        hostname: 'macbook-dev',
+        activeAdapters: ['codex', 'gemini', 'trae', 'workbuddy'],
+        queuedCount: 0,
+        adapterProbes: [
+          {
+            source: 'codex',
+            detected: true,
+            watchPaths: ['~/.codex/sessions'],
+            matchedPaths: ['~/.codex/sessions'],
+            sessionFileCount: 12,
+            latestFileAt: '2026-12-08T09:10:00.000Z',
+          },
+          {
+            source: 'trae',
+            detected: true,
+            watchPaths: ['~/.trae-cn/memory/projects'],
+            matchedPaths: ['~/.trae-cn/memory/projects'],
+            sessionFileCount: 4,
+            latestFileAt: '2026-12-08T09:15:00.000Z',
+          },
+        ],
+      }),
+    });
+
+    const collectorRes = await app.request('/api/agents/probe');
+    expect(collectorRes.status).toBe(200);
+    const collectorJson = await collectorRes.json();
+    expect(collectorJson.probeOrigin).toBe('collector');
+    const collectorBySource = Object.fromEntries(
+      collectorJson.agents.map((a: { source: string }) => [a.source, a]),
+    );
+    expect(collectorBySource.codex.sessionFileCount).toBe(12);
+    expect(collectorBySource.trae.status).toBe('connected');
+    expect(collectorBySource.trae.sessionFileCount).toBe(4);
   });
 });

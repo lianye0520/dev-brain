@@ -5,6 +5,7 @@
  */
 import { z } from 'zod';
 import { CardCategorySchema } from './briefing.js';
+import { AdapterProbeSnapshotSchema, AgentSourceSchema } from './session.js';
 
 /** 支持的晚间未审阅兜底推送渠道 */
 export const NotifierTypeSchema = z.enum([
@@ -51,8 +52,46 @@ export const CollectorStatusSchema = z.object({
   collectorVersion: z.string().nullable(),
   activeAdapters: z.array(z.string()),
   queuedCount: z.number().int().min(0),
+  adapterProbes: z.array(AdapterProbeSnapshotSchema).optional(),
 });
 export type CollectorStatus = z.infer<typeof CollectorStatusSchema>;
+
+/** 本机 Coding Agent 在当前环境下的探测连接状态 */
+export const AgentProbeStatusSchema = z.enum([
+  'connected',
+  'detected_unwatched',
+  'watching_empty',
+  'not_found',
+]);
+export type AgentProbeStatus = z.infer<typeof AgentProbeStatusSchema>;
+
+/** 单个本机 Agent 的连接、日志发现与入库统计摘要 */
+export const AgentConnectionProbeItemSchema = z.object({
+  source: AgentSourceSchema,
+  label: z.string(),
+  status: AgentProbeStatusSchema,
+  adapterEnabled: z.boolean(),
+  detectedOnHost: z.boolean(),
+  sessionFileCount: z.number().int().min(0),
+  latestFileAt: z.string().datetime().nullable(),
+  paths: z.array(z.string()),
+  pendingSegments: z.number().int().min(0),
+  doneSegments: z.number().int().min(0),
+  lastIngestedAt: z.string().datetime().nullable(),
+});
+export type AgentConnectionProbeItem = z.infer<
+  typeof AgentConnectionProbeItemSchema
+>;
+
+/** GET /api/agents/probe 响应体：聚合采集器心跳与各 Agent 本机日志/入库实况 */
+export const AgentProbeResponseSchema = z.object({
+  probedAt: z.string().datetime(),
+  probeOrigin: z.enum(['collector', 'server_local']),
+  collectorOnline: z.boolean(),
+  collector: CollectorStatusSchema,
+  agents: z.array(AgentConnectionProbeItemSchema),
+});
+export type AgentProbeResponse = z.infer<typeof AgentProbeResponseSchema>;
 
 /**
  * 单个用户自定义知识大目录配置（「目录即提示词」Directory-as-Prompt）。

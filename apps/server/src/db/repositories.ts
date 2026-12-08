@@ -20,12 +20,14 @@ import {
 } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import {
+  AgentSourceSchema,
   AppSettingsSchema,
   CollectorStatusSchema,
   type AgentRun,
   type AgentRunStatus,
   type AgentRunStep,
   type AgentRunType,
+  type AgentSource,
   type AppSettings,
   type BriefingStatus,
   type CardCategory,
@@ -1295,6 +1297,10 @@ export class ServerRepository {
       collectorVersion: heartbeat.collectorVersion,
       activeAdapters: heartbeat.activeAdapters,
       queuedCount: heartbeat.queuedCount,
+      // 仅当本次心跳主动携带 adapterProbes 时保存，避免旧版采集器继续沿用陈旧探测快照
+      ...(heartbeat.adapterProbes
+        ? { adapterProbes: heartbeat.adapterProbes }
+        : {}),
     };
 
     this.upsertCollectorStatus(userId, nextStatus, now);
@@ -1311,7 +1317,59 @@ export class ServerRepository {
     this.upsertCollectorStatus(userId, nextStatus, syncedAtIso);
   }
 
-  private getCollectorStatus(userId: string): CollectorStatus {
+  /** 按本地 Agent 来源汇总当前库内的待蒸馏、已蒸馏片段数量与最近入库时间 */
+  getSegmentStatsBySource(
+    userId: string,
+  ): Record<
+    AgentSource,
+    {
+      pendingSegments: number;
+      doneSegments: number;
+      lastIngestedAt: string | null;
+    }
+  > {
+    const stats: Record<
+      AgentSource,
+      {
+        pendingSegments: number;
+        doneSegments: number;
+        lastIngestedAt: string | null;
+      }
+    > = {
+      codex: { pendingSegments: 0, doneSegments: 0, lastIngestedAt: null },
+      gemini: { pendingSegments: 0, doneSegments: 0, lastIngestedAt: null },
+      trae: { pendingSegments: 0, doneSegments: 0, lastIngestedAt: null },
+      workbuddy: { pendingSegments: 0, doneSegments: 0, lastIngestedAt: null },
+    };
+
+    const rows = this.db
+      .select({
+        source: rawSessionSegments.source,
+        distilledAt: rawSessionSegments.distilledAt,
+        createdAt: rawSessionSegments.createdAt,
+      })
+      .from(rawSessionSegments)
+      .where(eq(rawSessionSegments.userId, userId))
+      .all();
+
+    for (const row of rows) {
+      const parsed = AgentSourceSchema.safeParse(row.source);
+      if (!parsed.success) continue;
+      const bucket = stats[parsed.data];
+      if (row.distilledAt === null) {
+        bucket.pendingSegments += 1;
+      } else {
+        bucket.doneSegments += 1;
+      }
+      if (!bucket.lastIngestedAt || row.createdAt > bucket.lastIngestedAt) {
+        bucket.lastIngestedAt = row.createdAt;
+      }
+    }
+
+    return stats;
+  }
+
+  getCollectorStatus(userId: string): CollectorStatus {
     const row = this.db
       .select()
       .from(appSettings)
