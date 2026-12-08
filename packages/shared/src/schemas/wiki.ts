@@ -14,16 +14,33 @@ export type WikiSlug = z.infer<typeof WikiSlugSchema>;
 
 /**
  * Wiki 内容页相对路径白名单校验。
- * 护栏：只允许读写 career/<slug>.md 和 knowledge/<slug>.md，
- * 拦截 ../ 路径穿越以及由程序确定性生成的 index.md / log.md。
+ * 护栏：只允许读写 `<categorySlug>/<wikiSlug>.md` 两段式相对路径，
+ * 其中首段 `<categorySlug>` 必须满足 CardCategorySchema（非保留字且为合法 kebab-case），
+ * 自动拦截 ../ 路径穿越、多级嵌套目录以及由程序确定性生成的 index.md / log.md。
  */
 export const WikiPathSchema = z
   .string()
   .regex(
-    /^(career|knowledge)\/[a-z0-9]+(?:-[a-z0-9]+)*\.md$/,
+    /^[a-z0-9]+(?:-[a-z0-9]+)*\/[a-z0-9]+(?:-[a-z0-9]+)*\.md$/,
     'Invalid wiki content path',
-  );
+  )
+  .refine((relPath) => {
+    const categorySegment = relPath.split('/')[0] ?? '';
+    return CardCategorySchema.safeParse(categorySegment).success;
+  }, 'Invalid wiki category path segment');
 export type WikiPath = z.infer<typeof WikiPathSchema>;
+
+/**
+ * 构建带当前已配置大目录白名单约束的动态路径校验器。
+ * 供 WikiStore 与 WikiCompilerAgent 在运行时把允许读写的目录精确收敛到系统配置列表内。
+ */
+export function createWikiPathSchema(allowedSlugs: string[]) {
+  const allowedSet = new Set(allowedSlugs);
+  return WikiPathSchema.refine((relPath) => {
+    const categorySegment = relPath.split('/')[0] ?? '';
+    return allowedSet.has(categorySegment);
+  }, 'Wiki path category is not configured');
+}
 
 /** 每篇 Wiki Markdown 顶部必须携带的标准 YAML Frontmatter（summary 用于确定性重建 index.md） */
 export const WikiFrontmatterSchema = z.object({

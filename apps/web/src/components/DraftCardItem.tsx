@@ -18,12 +18,15 @@ import {
 import type {
   CardCategory,
   DraftCard,
+  KnowledgeCategoryConfig,
   UpdateDraftCardRequest,
 } from '@devbrain/shared';
+import { getActiveCategories, getCategoryMeta } from '../lib/categories.js';
 import { MarkdownView } from './MarkdownView.js';
 
 interface DraftCardItemProps {
   card: DraftCard;
+  categories: KnowledgeCategoryConfig[];
   busy?: boolean;
   onUpdate: (cardId: string, patch: UpdateDraftCardRequest) => Promise<void>;
 }
@@ -50,7 +53,12 @@ const STATUS_BADGE: Record<
   },
 };
 
-export function DraftCardItem({ card, busy = false, onUpdate }: DraftCardItemProps) {
+export function DraftCardItem({
+  card,
+  categories,
+  busy = false,
+  onUpdate,
+}: DraftCardItemProps) {
   const [expanded, setExpanded] = useState(false);
   const [editing, setEditing] = useState(false);
 
@@ -72,6 +80,12 @@ export function DraftCardItem({ card, busy = false, onUpdate }: DraftCardItemPro
 
   const isCompiled = card.reviewStatus === 'compiled';
   const statusInfo = STATUS_BADGE[card.reviewStatus];
+  const categoryMeta = getCategoryMeta(card.category, categories);
+  // 编辑下拉列表只放行活跃目录；若本卡原本在已归档目录内，仍保留当前值以免丢失
+  const selectableCategories = getActiveCategories(categories);
+  const hasCurrentInSelectable = selectableCategories.some(
+    (c) => c.slug === card.category,
+  );
 
   async function handleSaveDetails() {
     const parsedTags = tagsText
@@ -104,13 +118,10 @@ export function DraftCardItem({ card, busy = false, onUpdate }: DraftCardItemPro
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <span
-            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${
-              card.category === 'career'
-                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                : 'bg-slate-100 text-slate-700 border-slate-200'
-            }`}
+            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${categoryMeta.badgeClassName}`}
           >
-            {card.category === 'career' ? '履历与架构' : '技术与知识'}
+            {categoryMeta.name}
+            {categoryMeta.archived ? '（已归档）' : ''}
           </span>
           <span
             className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${statusInfo.className}`}
@@ -266,8 +277,17 @@ export function DraftCardItem({ card, busy = false, onUpdate }: DraftCardItemPro
                     onChange={(e) => setCategory(e.target.value as CardCategory)}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-emerald-600 focus:outline-none"
                   >
-                    <option value="career">履历与架构 (career)</option>
-                    <option value="knowledge">技术与知识 (knowledge)</option>
+                    {!hasCurrentInSelectable && (
+                      <option value={card.category}>
+                        {categoryMeta.name} ({card.category}
+                        {categoryMeta.archived ? ' · 已归档' : ''})
+                      </option>
+                    )}
+                    {selectableCategories.map((cat) => (
+                      <option key={cat.slug} value={cat.slug}>
+                        {cat.name} ({cat.slug})
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>

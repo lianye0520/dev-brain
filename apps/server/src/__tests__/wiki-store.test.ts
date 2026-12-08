@@ -200,7 +200,7 @@ describe('WikiStore', () => {
 
     // 回滚后页面应消失，且索引和工作区均保持干净
     expect(await store.readPage('career/gateway-timeout.md')).toBeNull();
-    expect(await store.readIndex()).toContain('实战履历与架构拆解 (0)');
+    expect(await store.readIndex()).toContain('履历与架构 (0)');
     expect(await store.readLog()).toContain('[已回滚:');
     await expect(store.ensureCleanWorkspace()).resolves.toBeUndefined();
   });
@@ -342,5 +342,87 @@ describe('WikiStore', () => {
     await expect(store.ensureCleanWorkspace()).resolves.toBeUndefined();
     const pageAfterAbort = await store.readPage('knowledge/conflict-note.md');
     expect(pageAfterAbort?.contentMd).toContain('Line 1: modified in second commit');
+  });
+
+  it('supports custom categories, dynamic index sections, and blocks createPage in archived categories', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'devbrain-wiki-cat-'));
+    tempDirs.push(dir);
+
+    const customCategories = [
+      {
+        slug: 'career',
+        name: '履历与架构',
+        description: '项目架构',
+        archived: false,
+      },
+      {
+        slug: 'troubleshooting',
+        name: '线上排障录',
+        description: '生产故障定位与止血',
+        archived: false,
+      },
+    ];
+
+    const store = new WikiStore(dir, customCategories);
+    await store.init();
+
+    // 未配置的目录路径必须被白名单拦截
+    expect(() => store.assertSafeContentPath('unknown/a.md')).toThrow();
+
+    await store.createPage(
+      'troubleshooting',
+      'oom-heapdump',
+      makeFrontmatter({
+        id: 'oom-heapdump',
+        title: 'Node 进程内存泄漏排查',
+        summary: '通过 heapdump 定位大对象闭包引用。',
+        category: 'troubleshooting',
+      }),
+      '## 故障现象\n\nRSS 持续攀升。',
+    );
+    await store.commitChanges({
+      summary: '新增排障记录',
+      existingCommits: [],
+    });
+
+    const indexMd = await store.readIndex();
+    expect(indexMd).toContain('## 线上排障录 (1)');
+    expect(indexMd).toContain('[Node 进程内存泄漏排查](./troubleshooting/oom-heapdump.md)');
+
+    // 归档 troubleshooting 后：禁止新建，但已有历史页面依然可读与可更新
+    store.setCategories([
+      {
+        slug: 'career',
+        name: '履历与架构',
+        description: '项目架构',
+        archived: false,
+      },
+      {
+        slug: 'troubleshooting',
+        name: '线上排障录',
+        description: '生产故障定位与止血',
+        archived: true,
+      },
+    ]);
+
+    await expect(
+      store.createPage(
+        'troubleshooting',
+        'new-incident',
+        makeFrontmatter({
+          id: 'new-incident',
+          title: 'Archived reject',
+          summary: 'Should reject',
+          category: 'troubleshooting',
+        }),
+        'Body',
+      ),
+    ).rejects.toThrow(/archived/i);
+
+    const oldPage = await store.readPage('troubleshooting/oom-heapdump.md');
+    expect(oldPage?.frontmatter.title).toBe('Node 进程内存泄漏排查');
+
+    await store.rebuildIndexAndLog([]);
+    expect(await store.readIndex()).toContain('## 线上排障录（已归档） (1)');
   });
 });

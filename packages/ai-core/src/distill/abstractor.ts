@@ -7,12 +7,35 @@
 import { z } from 'zod';
 import {
   CardCategorySchema,
+  DEFAULT_KNOWLEDGE_CATEGORIES,
   type CardCategory,
+  type KnowledgeCategoryConfig,
   type SourceRef,
 } from '@devbrain/shared';
 import type { LlmGateway } from '../providers.js';
 import { summarizeText, type TokenUsage, type TraceRecorder } from '../trace.js';
 import type { ValuableHighlight } from './triage.js';
+
+const FALLBACK_TEMPLATE_HINT =
+  '## 核心背景与问题\n\n## 关键方案与细节\n\n## 总结与适用场景';
+
+function resolveActiveCategories(
+  categories?: KnowledgeCategoryConfig[],
+): KnowledgeCategoryConfig[] {
+  const active = (categories ?? DEFAULT_KNOWLEDGE_CATEGORIES).filter(
+    (c) => !c.archived,
+  );
+  return active.length > 0
+    ? active
+    : DEFAULT_KNOWLEDGE_CATEGORIES.filter((c) => !c.archived);
+}
+
+function createAllowedSlugSchema(allowedSlugs: string[]) {
+  if (allowedSlugs.length === 0) {
+    return CardCategorySchema;
+  }
+  return z.enum(allowedSlugs as [string, ...string[]]);
+}
 
 /** 带溯源信息的亮点输入 */
 export interface HighlightWithProvenance {
@@ -42,7 +65,7 @@ export const AbstractResultSchema = z.object({
   cards: z
     .array(
       z.object({
-        category: CardCategorySchema.describe('卡片分类：career 或 knowledge'),
+        category: CardCategorySchema.describe('卡片所属目录 slug'),
         title: z.string().min(1).describe('简明有辨识度的中文卡片标题'),
         summary: z.string().min(1).describe('1~2 句话讲清核心结论，便于手机扫读'),
         contentMd: z.string().min(1).describe('符合对应分类二级标题规范的 Markdown 正文'),
@@ -61,28 +84,79 @@ export const AbstractResultSchema = z.object({
 });
 export type AbstractResult = z.infer<typeof AbstractResultSchema>;
 
-const ABSTRACT_SYSTEM_PROMPT = `你是 DevBrain 的个人工程资产提炼专家。
+/**
+ * 按当前有效大目录构造动态抽象契约，强制模型从活跃目录 slug 列表里选值。
+ */
+export function createAbstractResultSchema(allowedSlugs: string[]) {
+  const slugEnum = createAllowedSlugSchema(allowedSlugs);
+  return z.object({
+    overview: z.string().default('').describe('今日工程实践与学习全貌概览'),
+    cards: z
+      .array(
+        z.object({
+          category: slugEnum.describe(
+            `卡片所属目录 slug，只能从 [${allowedSlugs.join(', ')}] 中选择`,
+          ),
+          title: z.string().min(1).describe('简明有辨识度的中文卡片标题'),
+          summary: z
+            .string()
+            .min(1)
+            .describe('1~2 句话讲清核心结论，便于手机扫读'),
+          contentMd: z
+            .string()
+            .min(1)
+            .describe('符合对应目录结构模板规范的 Markdown 正文'),
+          tags: z.array(z.string()).default([]).describe('技术标签列表'),
+          sourceSegmentIds: z
+            .array(z.string())
+            .default([])
+            .describe('支撑该卡片的来源 segmentId 列表'),
+          redactionWarnings: z
+            .array(z.string())
+            .default([])
+            .describe('模型自检出的疑似敏感词提醒，无则留空数组'),
+        }),
+      )
+      .default([]),
+  });
+}
+
+/**
+ * 基于用户自定义知识大目录与结构模板动态构建抽象阶段系统提示词。
+ */
+export function buildAbstractSystemPrompt(
+  categories: KnowledgeCategoryConfig[],
+): string {
+  const active = resolveActiveCategories(categories);
+  const categorySpecs = active
+    .map((cat) => {
+      const tmpl = cat.templateHint?.trim() || FALLBACK_TEMPLATE_HINT;
+      const indentedTmpl = tmpl
+        .split('\n')
+        .map((line) => `  ${line}`)
+        .join('\n');
+      return `- category = "${cat.slug}"（${cat.name}）：${cat.description}\n  正文推荐结构：\n${indentedTmpl}`;
+    })
+    .join('\n\n');
+
+  return `你是 DevBrain 的个人工程资产提炼专家。
 请将以下经过初步降噪的技术亮点合并去重，提炼为结构化、安全、可长期复用或写入简历的草稿卡片。
 
 【脱敏与抽象铁律（必须严格遵守）】
 1. 绝不允许输出任何具体业务源码片段、内部数据库表名/字段名、内网域名或公司内部项目代号；必须抽象成通用的技术模块名与工程场景（例如用“订单履约模块”“核心状态表”替代真实名字）。
 2. 如发现输入中仍疑似残留公司内部代号、客户名或敏感标识，除了在正文中替换抽象外，务必把可疑词条填入该卡片的 redactionWarnings 数组提醒用户人工复核。
 
-【卡片结构规范】
-- category = "career"（实战难题/架构拆解/履历素材）：contentMd 必须包含二级标题：
-  ## 背景与难题
-  ## 方案与技术权衡
-  ## 结果与收获
-- category = "knowledge"（通用方案/踩坑复盘/学习知识点）：contentMd 必须包含二级标题：
-  ## 核心概念
-  ## 关键细节与坑点
-  ## 应用场景
+【目录分类与正文结构规范】
+请严格从以下活跃大目录中选择最匹配的 category，并按照对应目录下的推荐结构组织 contentMd：
+
+${categorySpecs}
 
 【其他要求】
 - summary 用 1~2 句话讲清核心结论，适合手机端快速扫读；
 - sourceSegmentIds 请填写支撑该卡片的来源 segmentId（从输入中选取）；
 - overview 用简短几句话总结今日工程实践与学习全貌；
 - 全部使用自然专业的中文输出。`;
+}
 
 /**
  * 调用 SMART_MODEL 将高价值亮点提炼为待审卡片与今日概览。
@@ -91,6 +165,7 @@ export async function runAbstractor(params: {
   briefingDate: string;
   highlights: HighlightWithProvenance[];
   segmentLookup: Map<string, SourceRef>;
+  categories?: KnowledgeCategoryConfig[];
   gateway: LlmGateway;
   trace: TraceRecorder;
 }): Promise<{
@@ -100,6 +175,8 @@ export async function runAbstractor(params: {
   modelId: string;
 }> {
   const { briefingDate, highlights, segmentLookup, gateway, trace } = params;
+  const activeCategories = resolveActiveCategories(params.categories);
+  const allowedSlugs = activeCategories.map((c) => c.slug);
   const startedAt = Date.now();
 
   const serializedHighlights = highlights
@@ -123,9 +200,9 @@ export async function runAbstractor(params: {
   try {
     const { object, usage, modelId } = await gateway.generateStructured({
       role: 'smart',
-      system: ABSTRACT_SYSTEM_PROMPT,
+      system: buildAbstractSystemPrompt(activeCategories),
       prompt,
-      schema: AbstractResultSchema,
+      schema: createAbstractResultSchema(allowedSlugs),
       schemaName: 'DailyBriefingDrafts',
     });
 

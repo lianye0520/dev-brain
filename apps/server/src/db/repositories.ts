@@ -300,6 +300,18 @@ export class ServerRepository {
     return this.mapDraftCardRow(row);
   }
 
+  /** 统计属于指定大目录的草稿卡片数量（供设置页删除目录前检查是否仍被引用） */
+  countDraftCardsByCategory(userId: string, category: CardCategory): number {
+    const rows = this.db
+      .select({ id: draftCards.id })
+      .from(draftCards)
+      .where(
+        and(eq(draftCards.userId, userId), eq(draftCards.category, category)),
+      )
+      .all();
+    return rows.length;
+  }
+
   /** 按简报 ID 列出其下全部草稿卡片 */
   listDraftCardsByBriefing(userId: string, briefingId: string): DraftCard[] {
     const rows = this.db
@@ -485,13 +497,14 @@ export class ServerRepository {
     });
   }
 
-  /** 更新并持久化系统配置（仅保存 schedule/notifier/gitRemote，collectorStatus 为只读心跳聚合） */
+  /** 更新并持久化系统配置（保存 schedule/notifier/gitRemote/categories，collectorStatus 为只读心跳聚合） */
   updateSettings(userId: string, next: AppSettings): AppSettings {
     const validated = AppSettingsSchema.parse(next);
     const persistable = {
       schedule: validated.schedule,
       notifier: validated.notifier,
       gitRemote: validated.gitRemote,
+      categories: validated.categories,
     };
     const now = new Date().toISOString();
 

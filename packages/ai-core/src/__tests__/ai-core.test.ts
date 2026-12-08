@@ -662,5 +662,194 @@ describe('@devbrain/ai-core', () => {
         }),
       ).rejects.toBeInstanceOf(WikiCompilerBudgetError);
     });
+
+    it('injects custom Directory-as-Prompt categories into distillation and Wiki compiler tool scope', async () => {
+      const customCategories = [
+        {
+          slug: 'career',
+          name: '履历与架构',
+          description: '项目架构与可量化成果',
+          templateHint: '## 背景\n\n## 权衡\n\n## 结果',
+          archived: false,
+        },
+        {
+          slug: 'troubleshooting',
+          name: '线上踩坑排障',
+          description: '只收线上 Bug 根因定位、紧急止血与预防复盘',
+          templateHint: '## 故障现象\n\n## 根因定位\n\n## 修复与预防',
+          archived: false,
+        },
+        {
+          slug: 'legacy-notes',
+          name: '旧版笔记',
+          description: '已停用的旧目录',
+          archived: true,
+        },
+      ];
+
+      const capturedSystems: string[] = [];
+      const distillGateway = new MockLlmGateway({
+        onStructured: async (params) => {
+          capturedSystems.push(params.system);
+          if (params.schemaName === 'SessionChunkTriage') {
+            return {
+              object: {
+                hasValue: true,
+                valuableHighlights: [
+                  {
+                    topic: 'Redis 连接池耗尽排障',
+                    categoryHint: 'troubleshooting',
+                    keyPoints: ['连接未归还', '调大超时并补池监控'],
+                    evidenceSummary: '排查生产 Redis 连接池耗尽故障',
+                  },
+                ],
+                updatedRollingSummary: '完成 Redis 连接池故障复盘',
+              },
+            };
+          }
+          return {
+            object: {
+              overview: '梳理线上排障经验',
+              cards: [
+                {
+                  category: 'troubleshooting',
+                  title: 'Redis 连接池耗尽故障复盘',
+                  summary: '修复连接泄漏并增加连接池告警。',
+                  contentMd: '## 故障现象\n\n请求超时。\n\n## 根因定位\n\n异常分支未释放连接。',
+                  tags: ['redis', 'incident'],
+                },
+              ],
+            },
+          };
+        },
+      });
+
+      const pipeline = new DistillationPipeline(distillGateway);
+      const distillTrace = new InMemoryTraceRecorder();
+      const distillRes = await pipeline.run({
+        briefingDate: '2026-12-07',
+        segments: [
+          {
+            id: 'seg-incident',
+            source: 'gemini',
+            externalSessionId: 's-inc',
+            seq: 1,
+            projectName: 'checkout',
+            capturedAt: '2026-12-07T08:00:00.000Z',
+            messages: [
+              { role: 'user', content: '排查 Redis 连接池超时' },
+              { role: 'assistant', content: '已定位到异常未释放连接' },
+            ],
+          },
+        ],
+        categories: customCategories,
+        trace: distillTrace,
+      });
+
+      expect(distillRes.cards).toHaveLength(1);
+      expect(distillRes.cards[0]?.category).toBe('troubleshooting');
+      // 验证自定义目录的提示词与模板确实注入了系统 Prompt，且已归档目录未注入活跃选型
+      expect(capturedSystems[0]).toContain('troubleshooting');
+      expect(capturedSystems[0]).toContain('只收线上 Bug 根因定位');
+      expect(capturedSystems[0]).not.toContain('legacy-notes');
+      expect(capturedSystems[1]).toContain('## 故障现象');
+
+      // 验证 WikiCompilerAgent 拒绝写入已归档目录 legacy-notes，并允许写入自定义目录 troubleshooting
+      const backend = new InMemoryWikiBackend();
+      const compileSystems: string[] = [];
+      let sawArchivedError = false;
+
+      const compileGateway = new MockLlmGateway({
+        onToolTurn: async (params, turnIdx) => {
+          compileSystems.push(params.system);
+          if (turnIdx === 0) {
+            return {
+              text: '',
+              toolCalls: [
+                {
+                  toolCallId: 'tc-bad',
+                  toolName: 'create_page',
+                  args: {
+                    category: 'legacy-notes',
+                    slug: 'old-note',
+                    frontmatter: {
+                      id: 'old-note',
+                      title: 'Should fail',
+                      summary: 'Archived category must reject create_page',
+                      category: 'legacy-notes',
+                      tags: [],
+                      created_at: '2026-12-07',
+                      updated_at: '2026-12-07',
+                      sources: ['briefing-2026-12-07'],
+                    },
+                    contentMd: 'Body',
+                  },
+                },
+              ],
+            };
+          }
+          if (turnIdx === 1) {
+            const lastToolMsg = params.messages[params.messages.length - 1];
+            if (JSON.stringify(lastToolMsg).includes('"ok":false')) {
+              sawArchivedError = true;
+            }
+            return {
+              text: '',
+              toolCalls: [
+                {
+                  toolCallId: 'tc-good',
+                  toolName: 'create_page',
+                  args: {
+                    category: 'troubleshooting',
+                    slug: 'redis-pool-leak',
+                    frontmatter: {
+                      id: 'redis-pool-leak',
+                      title: 'Redis 连接池耗尽故障复盘',
+                      summary: '修复连接泄漏并增加连接池告警。',
+                      category: 'troubleshooting',
+                      tags: ['redis', 'incident'],
+                      created_at: '2026-12-07',
+                      updated_at: '2026-12-07',
+                      sources: ['briefing-2026-12-07'],
+                    },
+                    contentMd: '## 故障现象\n\n请求超时。',
+                  },
+                },
+              ],
+            };
+          }
+          return {
+            text: '新增 Redis 连接池耗尽排障词条',
+            toolCalls: [],
+          };
+        },
+      });
+
+      const agent = new WikiCompilerAgent(compileGateway);
+      const compileTrace = new InMemoryTraceRecorder();
+      const compileRes = await agent.compile({
+        cards: [
+          {
+            id: 'c-inc',
+            category: 'troubleshooting',
+            title: 'Redis 连接池耗尽故障复盘',
+            summary: '修复连接泄漏并增加连接池告警。',
+            contentMd: '## 故障现象\n\n请求超时。',
+            tags: ['redis', 'incident'],
+            userNote: null,
+            briefingDate: '2026-12-07',
+          },
+        ],
+        backend,
+        categories: customCategories,
+        trace: compileTrace,
+      });
+
+      expect(sawArchivedError).toBe(true);
+      expect(compileSystems[0]).toContain('troubleshooting/<slug>.md');
+      expect(compileRes.mutatedPaths).toEqual([
+        'troubleshooting/redis-pool-leak.md',
+      ]);
+    });
   });
 });

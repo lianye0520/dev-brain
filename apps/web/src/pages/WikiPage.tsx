@@ -19,6 +19,7 @@ import {
 } from '@phosphor-icons/react';
 import type {
   CardCategory,
+  KnowledgeCategoryConfig,
   WikiCommitRecord,
   WikiDiffResult,
   WikiPage as WikiPageModel,
@@ -27,9 +28,11 @@ import type {
 import type { ToastNotice } from '../components/AppShell.js';
 import { MarkdownView } from '../components/MarkdownView.js';
 import { ApiError, type DevBrainApiClient } from '../lib/api-client.js';
+import { getCategoryMeta } from '../lib/categories.js';
 
 interface WikiPageProps {
   client: DevBrainApiClient;
+  categories: KnowledgeCategoryConfig[];
   onNotify: (notice: ToastNotice) => void;
 }
 
@@ -41,7 +44,7 @@ type ReaderViewState =
   | { kind: 'system'; title: string; content: string }
   | null;
 
-export function WikiPage({ client, onNotify }: WikiPageProps) {
+export function WikiPage({ client, categories, onNotify }: WikiPageProps) {
   const [subTab, setSubTab] = useState<WikiSubTab>('pages');
   const [category, setCategory] = useState<CategoryFilter>('all');
   const [query, setQuery] = useState('');
@@ -266,25 +269,31 @@ export function WikiPage({ client, onNotify }: WikiPageProps) {
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  {(
-                    [
-                      ['all', '全部'],
-                      ['career', '履历架构'],
-                      ['knowledge', '技术知识'],
-                    ] as const
-                  ).map(([val, label]) => (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setCategory('all')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition ${
+                      category === 'all'
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    全部
+                  </button>
+                  {categories.map((cat) => (
                     <button
-                      key={val}
+                      key={cat.slug}
                       type="button"
-                      onClick={() => setCategory(val)}
+                      onClick={() => setCategory(cat.slug)}
                       className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition ${
-                        category === val
+                        category === cat.slug
                           ? 'bg-slate-900 text-white'
                           : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                       }`}
                     >
-                      {label}
+                      {cat.name}
+                      {cat.archived ? '（归档）' : ''}
                     </button>
                   ))}
                 </div>
@@ -347,35 +356,39 @@ export function WikiPage({ client, onNotify }: WikiPageProps) {
                   Wiki 暂未沉淀词条，去「今日简报」审阅入库几张卡片吧。
                 </div>
               ) : (
-                pages.map((p) => (
-                  <button
-                    key={p.path}
-                    type="button"
-                    onClick={() => setReader({ kind: 'page', page: p })}
-                    className={`w-full text-left p-3.5 hover:bg-slate-50 transition cursor-pointer ${
-                      reader?.kind === 'page' && reader.page.path === p.path
-                        ? 'bg-emerald-50/70'
-                        : ''
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 mb-1">
-                      <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-slate-100 text-slate-600">
-                        {p.frontmatter.category === 'career'
-                          ? '履历架构'
-                          : '技术知识'}
-                      </span>
-                      <span className="text-[11px] text-slate-400">
-                        {p.frontmatter.updated_at}
-                      </span>
-                    </div>
-                    <div className="text-sm font-semibold text-slate-900">
-                      {p.frontmatter.title}
-                    </div>
-                    <p className="text-xs text-slate-500 line-clamp-2 mt-1">
-                      {p.frontmatter.summary}
-                    </p>
-                  </button>
-                ))
+                pages.map((p) => {
+                  const meta = getCategoryMeta(p.frontmatter.category, categories);
+                  return (
+                    <button
+                      key={p.path}
+                      type="button"
+                      onClick={() => setReader({ kind: 'page', page: p })}
+                      className={`w-full text-left p-3.5 hover:bg-slate-50 transition cursor-pointer ${
+                        reader?.kind === 'page' && reader.page.path === p.path
+                          ? 'bg-emerald-50/70'
+                          : ''
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span
+                          className={`text-[11px] font-medium px-2 py-0.5 rounded border ${meta.badgeClassName}`}
+                        >
+                          {meta.name}
+                          {meta.archived ? '（归档）' : ''}
+                        </span>
+                        <span className="text-[11px] text-slate-400">
+                          {p.frontmatter.updated_at}
+                        </span>
+                      </div>
+                      <div className="text-sm font-semibold text-slate-900">
+                        {p.frontmatter.title}
+                      </div>
+                      <p className="text-xs text-slate-500 line-clamp-2 mt-1">
+                        {p.frontmatter.summary}
+                      </p>
+                    </button>
+                  );
+                })
               )}
             </div>
           </div>

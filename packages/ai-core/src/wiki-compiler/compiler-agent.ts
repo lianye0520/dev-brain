@@ -10,13 +10,18 @@
  * - 任一不可恢复异常都会向上抛出，由服务端触发 WikiStore.resetWorkspace() 清理脏工作区。
  */
 import type { CoreMessage, ToolResultPart } from 'ai';
-import type { CardCategory } from '@devbrain/shared';
+import {
+  DEFAULT_KNOWLEDGE_CATEGORIES,
+  type CardCategory,
+  type KnowledgeCategoryConfig,
+} from '@devbrain/shared';
 import type { LlmGateway } from '../providers.js';
 import { summarizeText, type TokenUsage, type TraceRecorder } from '../trace.js';
 import {
   createWikiAiTools,
   dispatchWikiTool,
   type WikiToolBackend,
+  type WikiToolScopeOptions,
 } from './tools.js';
 
 /** 传入编译 Agent 的单张已审阅卡片 */
@@ -63,8 +68,32 @@ export class WikiCompilerBudgetError extends Error {
   }
 }
 
-const COMPILER_SYSTEM_PROMPT = `你是 DevBrain LLM-Wiki 的知识库编译 Agent。
+/**
+ * 基于用户当前配置的大目录列表动态生成 Wiki 编译系统提示词。
+ * 区分活跃目录（允许 create_page 新建）与已归档目录（只可读/更新旧页，禁止新建）。
+ */
+export function buildCompilerSystemPrompt(
+  categories: KnowledgeCategoryConfig[],
+): string {
+  const effective =
+    categories.length > 0 ? categories : DEFAULT_KNOWLEDGE_CATEGORIES;
+  const active = effective.filter((c) => !c.archived);
+  const archived = effective.filter((c) => c.archived);
+
+  const activeDirList = (active.length > 0 ? active : effective)
+    .map((c) => `- \`${c.slug}/<slug>.md\`（${c.name}）：${c.description}`)
+    .join('\n');
+
+  const archivedNote =
+    archived.length > 0
+      ? `\n已归档目录（只可 read_page / update_page 历史词条，禁止 create_page 新建）：${archived.map((c) => `\`${c.slug}/\``).join('、')}`
+      : '';
+
+  return `你是 DevBrain LLM-Wiki 的知识库编译 Agent。
 你的职责是把用户已经审阅拍板的卡片沉淀进结构化 Markdown 知识库中。
+
+【允许写入的知识大目录】
+${activeDirList}${archivedNote}
 
 【工作流程（务必遵守）】
 1. 先调用 read_index 和/或 search_wiki 检查知识库里是否已有相同或高度相关的词条。
@@ -74,8 +103,9 @@ const COMPILER_SYSTEM_PROMPT = `你是 DevBrain LLM-Wiki 的知识库编译 Agen
    - 更新 frontmatter.updated_at 为本次简报日期，并将本次 sources（例如 "briefing-2026-12-06"）去重追加进 frontmatter.sources；
    - 保持 frontmatter.id 与文件路径 slug 完全一致。
 4. 如果卡片附带了【用户最高优先级补充备注（userNote）】，其权重高于草稿正文，务必重点融入最终词条的成果或结论中。
-5. 你只能通过 create_page / update_page 写入 career/<slug>.md 或 knowledge/<slug>.md；严禁尝试修改 index.md 或 log.md（系统会在你完成后自动确定性重建）。
+5. 你只能通过 create_page / update_page 写入上述配置内大目录下的 \`<category>/<slug>.md\`；严禁尝试修改 index.md 或 log.md（系统会在你完成后自动确定性重建）。
 6. 所有卡片均已妥善入库后，停止调用工具，直接用一句简短的中文概括本次入库/更新了哪些内容作为 Git Commit 摘要。`;
+}
 
 /**
  * 显式手写的 Tool-Use Wiki 编译 Agent。
@@ -98,6 +128,7 @@ export class WikiCompilerAgent {
   async compile(params: {
     cards: CompileCardInput[];
     backend: WikiToolBackend;
+    categories?: KnowledgeCategoryConfig[];
     trace: TraceRecorder;
   }): Promise<WikiCompileResult> {
     const { cards, backend, trace } = params;
@@ -105,7 +136,27 @@ export class WikiCompilerAgent {
       throw new Error('WikiCompilerAgent requires at least one approved card');
     }
 
-    const tools = createWikiAiTools();
+    const configured =
+      params.categories && params.categories.length > 0
+        ? params.categories
+        : DEFAULT_KNOWLEDGE_CATEGORIES;
+    const activeSlugs = configured
+      .filter((c) => !c.archived)
+      .map((c) => c.slug);
+    const readableSlugs = Array.from(
+      new Set([
+        ...configured.map((c) => c.slug),
+        ...cards.map((c) => c.category),
+      ]),
+    );
+    const toolScope: WikiToolScopeOptions = {
+      activeCategorySlugs:
+        activeSlugs.length > 0 ? activeSlugs : readableSlugs,
+      readableCategorySlugs: readableSlugs,
+    };
+
+    const systemPrompt = buildCompilerSystemPrompt(configured);
+    const tools = createWikiAiTools(toolScope);
     const mutatedPaths = new Set<string>();
     const totalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
     let nudgedForEmptyWrite = false;
@@ -121,7 +172,7 @@ export class WikiCompilerAgent {
       const turnStart = Date.now();
       const turn = await this.gateway.generateToolTurn({
         role: 'smart',
-        system: COMPILER_SYSTEM_PROMPT,
+        system: systemPrompt,
         messages,
         tools,
       });
@@ -162,8 +213,7 @@ export class WikiCompilerAgent {
             }
             messages.push({
               role: 'user',
-              content:
-                '你还没有调用 create_page 或 update_page 写入任何词条。请务必先把上述已批准的卡片写入 career/ 或 knowledge/ 后再结束。',
+              content: `你还没有调用 create_page 或 update_page 写入任何词条。请务必先把上述已批准的卡片写入目标大目录（${(toolScope.activeCategorySlugs ?? []).map((s) => `${s}/`).join(' 或 ')}）后再结束。`,
             });
             continue;
           }
@@ -213,6 +263,7 @@ export class WikiCompilerAgent {
             tc.toolName,
             tc.args,
             backend,
+            toolScope,
           );
           if (mutatedPath) {
             mutatedPaths.add(mutatedPath);

@@ -6,6 +6,9 @@ import { describe, expect, it } from 'vitest';
 import {
   AgentRunSchema,
   AppSettingsSchema,
+  CardCategorySchema,
+  createWikiPathSchema,
+  DEFAULT_KNOWLEDGE_CATEGORIES,
   DailyBriefingSchema,
   ManualIngestRequestSchema,
   NormalizedSessionSegmentSchema,
@@ -147,13 +150,25 @@ describe('@devbrain/shared schemas', () => {
       expect(WikiPathSchema.safeParse('knowledge/nodejs-event-loop.md').success).toBe(
         true,
       );
+      expect(
+        WikiPathSchema.safeParse('troubleshooting/redis-timeout.md').success,
+      ).toBe(true);
 
-      // 拦截目录穿越、保留的系统索引文件与非法板块路径
+      // 拦截目录穿越、保留系统文件、系统保留目录名与非法板块路径
       expect(WikiPathSchema.safeParse('../etc/passwd').success).toBe(false);
       expect(WikiPathSchema.safeParse('index.md').success).toBe(false);
       expect(WikiPathSchema.safeParse('log.md').success).toBe(false);
+      expect(WikiPathSchema.safeParse('git/a.md').success).toBe(false);
+      expect(WikiPathSchema.safeParse('index/a.md').success).toBe(false);
+      expect(WikiPathSchema.safeParse('all/a.md').success).toBe(false);
       expect(WikiPathSchema.safeParse('career/Redis Lock.md').success).toBe(false);
-      expect(WikiPathSchema.safeParse('other/redis-lock.md').success).toBe(false);
+      expect(CardCategorySchema.safeParse('git').success).toBe(false);
+      expect(CardCategorySchema.safeParse('troubleshooting').success).toBe(true);
+
+      // 运行时白名单只放行配置内的大目录
+      const scopedWikiPath = createWikiPathSchema(['career', 'knowledge']);
+      expect(scopedWikiPath.safeParse('career/redis-lock.md').success).toBe(true);
+      expect(scopedWikiPath.safeParse('other/redis-lock.md').success).toBe(false);
     });
 
     it('requires summary and valid dates in WikiFrontmatterSchema', () => {
@@ -233,6 +248,7 @@ describe('@devbrain/shared schemas', () => {
         branch: 'main',
         autoPush: false,
       });
+      expect(settings.categories).toEqual(DEFAULT_KNOWLEDGE_CATEGORIES);
     });
   });
 });

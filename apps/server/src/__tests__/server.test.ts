@@ -393,4 +393,163 @@ describe('Server configuration & API integration', () => {
     );
     expect(duplicateRevert.status).toBe(409);
   });
+
+  it('validates custom categories in PUT /api/settings, blocks deleting used categories, and allows archiving', async () => {
+    const { app, repo, wikiStore } = await setupHarness();
+
+    // 1. 新增自定义大目录 troubleshooting
+    const addRes = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        schedule: {
+          distillCron: '30 18 * * *',
+          reminderCron: '0 22 * * *',
+          timezone: 'Asia/Shanghai',
+        },
+        notifier: { type: 'none', enabled: false },
+        gitRemote: { enabled: false, branch: 'main', autoPush: false },
+        categories: [
+          {
+            slug: 'career',
+            name: '履历与架构',
+            description: '项目架构与成果',
+            archived: false,
+          },
+          {
+            slug: 'knowledge',
+            name: '技术与知识',
+            description: '通用技术总结',
+            archived: false,
+          },
+          {
+            slug: 'troubleshooting',
+            name: '踩坑排障',
+            description: '只收 Bug 根因与止血',
+            templateHint: '## 现象\n\n## 根因',
+            archived: false,
+          },
+        ],
+      }),
+    });
+    expect(addRes.status).toBe(200);
+    expect(
+      wikiStore.getCategories().some((c) => c.slug === 'troubleshooting'),
+    ).toBe(true);
+
+    // 2. 拦截重复 slug 与全归档（0 个活跃目录）
+    const dupRes = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        schedule: {
+          distillCron: '30 18 * * *',
+          reminderCron: '0 22 * * *',
+          timezone: 'Asia/Shanghai',
+        },
+        notifier: { type: 'none', enabled: false },
+        gitRemote: { enabled: false, branch: 'main', autoPush: false },
+        categories: [
+          { slug: 'career', name: 'A', description: 'A', archived: false },
+          { slug: 'career', name: 'B', description: 'B', archived: false },
+        ],
+      }),
+    });
+    expect(dupRes.status).toBe(400);
+
+    const zeroActiveRes = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        schedule: {
+          distillCron: '30 18 * * *',
+          reminderCron: '0 22 * * *',
+          timezone: 'Asia/Shanghai',
+        },
+        notifier: { type: 'none', enabled: false },
+        gitRemote: { enabled: false, branch: 'main', autoPush: false },
+        categories: [
+          { slug: 'career', name: 'A', description: 'A', archived: true },
+        ],
+      }),
+    });
+    expect(zeroActiveRes.status).toBe(400);
+
+    // 3. 当 troubleshooting 已有草稿卡片时，禁止直接删除，但允许改设为 archived=true
+    const briefing = repo.createOrGetBriefing('local', '2026-12-07', 'ready_for_review');
+    const card = repo.createDraftCard({
+      briefingId: briefing.id,
+      userId: 'local',
+      category: 'troubleshooting',
+      title: '数据库连接池泄漏',
+      summary: '修复未关闭事务。',
+      contentMd: '## 现象\n\n连接耗尽。',
+      tags: ['mysql'],
+      sourceRefs: [],
+    });
+
+    const delUsedRes = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        schedule: {
+          distillCron: '30 18 * * *',
+          reminderCron: '0 22 * * *',
+          timezone: 'Asia/Shanghai',
+        },
+        notifier: { type: 'none', enabled: false },
+        gitRemote: { enabled: false, branch: 'main', autoPush: false },
+        categories: [
+          { slug: 'career', name: '履历与架构', description: '项目架构', archived: false },
+          { slug: 'knowledge', name: '技术与知识', description: '通用技术', archived: false },
+        ],
+      }),
+    });
+    expect(delUsedRes.status).toBe(400);
+    expect((await delUsedRes.json()).error).toContain('archive it instead');
+
+    const archiveRes = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        schedule: {
+          distillCron: '30 18 * * *',
+          reminderCron: '0 22 * * *',
+          timezone: 'Asia/Shanghai',
+        },
+        notifier: { type: 'none', enabled: false },
+        gitRemote: { enabled: false, branch: 'main', autoPush: false },
+        categories: [
+          { slug: 'career', name: '履历与架构', description: '项目架构', archived: false },
+          { slug: 'knowledge', name: '技术与知识', description: '通用技术', archived: false },
+          {
+            slug: 'troubleshooting',
+            name: '踩坑排障',
+            description: '只收 Bug 根因与止血',
+            archived: true,
+          },
+        ],
+      }),
+    });
+    expect(archiveRes.status).toBe(200);
+
+    // 不允许把别的卡片挪到已归档目录
+    const otherCard = repo.createDraftCard({
+      briefingId: briefing.id,
+      userId: 'local',
+      category: 'career',
+      title: '普通卡片',
+      summary: '摘要',
+      contentMd: '正文',
+      tags: [],
+      sourceRefs: [],
+    });
+    const moveArchivedRes = await app.request(`/api/cards/${otherCard.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ category: 'troubleshooting' }),
+    });
+    expect(moveArchivedRes.status).toBe(400);
+    expect(card.category).toBe('troubleshooting');
+  });
 });

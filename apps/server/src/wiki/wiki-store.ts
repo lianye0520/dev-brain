@@ -12,10 +12,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { simpleGit, type SimpleGit } from 'simple-git';
 import {
-  WikiPathSchema,
+  createWikiPathSchema,
+  DEFAULT_KNOWLEDGE_CATEGORIES,
   WikiSlugSchema,
   type CardCategory,
   type GitRemoteConfig,
+  type KnowledgeCategoryConfig,
   type WikiCommitRecord,
   type WikiDiffFile,
   type WikiDiffResult,
@@ -40,9 +42,39 @@ export interface PendingLogEntry {
 export class WikiStore {
   private readonly resolvedRoot: string;
   private gitInstance: SimpleGit | undefined;
+  private categories: KnowledgeCategoryConfig[];
 
-  constructor(private readonly wikiDir: string) {
+  constructor(
+    private readonly wikiDir: string,
+    initialCategories: KnowledgeCategoryConfig[] = DEFAULT_KNOWLEDGE_CATEGORIES,
+  ) {
     this.resolvedRoot = path.resolve(wikiDir);
+    this.categories = normalizeCategories(initialCategories);
+  }
+
+  /**
+   * 同步更新当前允许的知识大目录列表（由服务启动或 PUT /api/settings 热更新触发）。
+   */
+  setCategories(categories: KnowledgeCategoryConfig[]): void {
+    this.categories = normalizeCategories(categories);
+  }
+
+  /** 获取当前配置的大目录列表副本 */
+  getCategories(): KnowledgeCategoryConfig[] {
+    return this.categories.map((c) => ({ ...c }));
+  }
+
+  /**
+   * 确保所有未归档的活跃大目录在磁盘上存在（Git 不会保存空目录，新建或回滚后需补齐）。
+   */
+  async ensureCategoryDirs(): Promise<void> {
+    for (const cat of this.categories) {
+      if (!cat.archived) {
+        await fs.mkdir(path.join(this.resolvedRoot, cat.slug), {
+          recursive: true,
+        });
+      }
+    }
   }
 
   /**
@@ -64,8 +96,7 @@ export class WikiStore {
    * 同时设置仓库级 Git 作者身份，保证在 Docker 等全新环境里也能稳定执行 commit/revert。
    */
   async init(): Promise<void> {
-    await fs.mkdir(path.join(this.resolvedRoot, 'career'), { recursive: true });
-    await fs.mkdir(path.join(this.resolvedRoot, 'knowledge'), { recursive: true });
+    await this.ensureCategoryDirs();
 
     const gitDirExists = await this.pathExists(path.join(this.resolvedRoot, '.git'));
     if (!gitDirExists) {
@@ -86,11 +117,12 @@ export class WikiStore {
 
   /**
    * 路径安全护栏：
-   * 强制校验相对路径符合 career/<slug>.md 或 knowledge/<slug>.md，
+   * 强制校验相对路径符合已配置大目录下的 `<categorySlug>/<wikiSlug>.md`，
    * 且解析后的物理路径严格落在 wikiDir 根目录内部，防止路径穿越和直接改写 index.md / log.md。
    */
   assertSafeContentPath(relPath: string): WikiPath {
-    const validated = WikiPathSchema.parse(relPath);
+    const allowedSlugs = this.categories.map((c) => c.slug);
+    const validated = createWikiPathSchema(allowedSlugs).parse(relPath);
     const absPath = path.resolve(this.resolvedRoot, validated);
     const rootWithSep = this.resolvedRoot.endsWith(path.sep)
       ? this.resolvedRoot
@@ -103,11 +135,11 @@ export class WikiStore {
     return validated;
   }
 
-  /** 列出指定板块（或全部板块）下的所有 Wiki 词条 */
+  /** 列出指定板块（或全部已配置板块）下的所有 Wiki 词条 */
   async listPages(category?: CardCategory): Promise<WikiPage[]> {
     const categories: CardCategory[] = category
       ? [category]
-      : ['career', 'knowledge'];
+      : this.categories.map((c) => c.slug);
     const pages: WikiPage[] = [];
 
     for (const cat of categories) {
@@ -192,6 +224,16 @@ export class WikiStore {
     frontmatter: WikiFrontmatter,
     contentMd: string,
   ): Promise<WikiPage> {
+    const catConfig = this.categories.find((c) => c.slug === category);
+    if (!catConfig) {
+      throw new Error(`Unknown wiki category: "${category}"`);
+    }
+    if (catConfig.archived) {
+      throw new Error(
+        `Cannot create new page in archived wiki category: "${category}"`,
+      );
+    }
+
     const safeSlug = WikiSlugSchema.parse(slug);
     if (frontmatter.id !== safeSlug) {
       throw new Error(
@@ -331,10 +373,6 @@ export class WikiStore {
     pendingEntry?: PendingLogEntry,
   ): Promise<void> {
     const pages = await this.listPages();
-    const careerPages = pages.filter((p) => p.frontmatter.category === 'career');
-    const knowledgePages = pages.filter(
-      (p) => p.frontmatter.category === 'knowledge',
-    );
 
     const formatPageLine = (p: WikiPage) => {
       const tagsText =
@@ -349,19 +387,24 @@ export class WikiStore {
       '',
       '> 本文件由系统根据词条 Frontmatter 自动生成，请勿手动编辑。',
       '',
-      `## 实战履历与架构拆解 (${careerPages.length})`,
-      '',
-      ...(careerPages.length > 0
-        ? careerPages.map(formatPageLine)
-        : ['*暂无词条*']),
-      '',
-      `## 技术方案与知识点 (${knowledgePages.length})`,
-      '',
-      ...(knowledgePages.length > 0
-        ? knowledgePages.map(formatPageLine)
-        : ['*暂无词条*']),
-      '',
     ];
+
+    // 按配置顺序确定性输出每个活跃大目录分区；已归档目录仅在仍有历史词条时展示
+    for (const cat of this.categories) {
+      const catPages = pages.filter((p) => p.frontmatter.category === cat.slug);
+      if (cat.archived && catPages.length === 0) {
+        continue;
+      }
+      const titleSuffix = cat.archived ? '（已归档）' : '';
+      indexLines.push(`## ${cat.name}${titleSuffix} (${catPages.length})`);
+      indexLines.push('');
+      if (catPages.length > 0) {
+        indexLines.push(...catPages.map(formatPageLine));
+      } else {
+        indexLines.push('*暂无词条*');
+      }
+      indexLines.push('');
+    }
 
     await fs.writeFile(
       path.join(this.resolvedRoot, 'index.md'),
@@ -444,19 +487,21 @@ export class WikiStore {
     summary: string;
     existingCommits: WikiCommitRecord[];
   }): Promise<{ commitHash: string; changedFiles: string[] }> {
+    const knownPrefixes = this.categories.map((c) => `${c.slug}/`);
     const porcelain = await this.git.raw(['status', '--porcelain', '-uall']);
     const changedFiles = porcelain
       .split(/\r?\n/)
       .map((line) => line.trimEnd())
       .filter(Boolean)
       .map((line) => line.slice(3).trim().replace(/^"|"$/g, ''))
-      .filter(
-        (filePath) =>
-          filePath.startsWith('career/') || filePath.startsWith('knowledge/'),
+      .filter((filePath) =>
+        knownPrefixes.some((prefix) => filePath.startsWith(prefix)),
       );
 
     if (changedFiles.length === 0) {
-      throw new Error('No content changes in career/ or knowledge/ to commit');
+      throw new Error(
+        `No content changes in configured Wiki directories (${knownPrefixes.join(', ')}) to commit`,
+      );
     }
 
     await this.rebuildIndexAndLog(params.existingCommits, {
@@ -586,9 +631,8 @@ export class WikiStore {
         : rec,
     );
 
-    // 若本次回滚删掉了某个板块下的最后一篇词条，Git 会顺带删掉空目录，这里补建以保持结构稳定
-    await fs.mkdir(path.join(this.resolvedRoot, 'career'), { recursive: true });
-    await fs.mkdir(path.join(this.resolvedRoot, 'knowledge'), { recursive: true });
+    // 若本次回滚删掉了某个板块下的最后一篇词条，Git 会顺带删掉空目录，这里补建全部活跃目录以保持结构稳定
+    await this.ensureCategoryDirs();
 
     await this.rebuildIndexAndLog(updatedHistory, {
       createdAt: new Date().toISOString(),
@@ -662,6 +706,14 @@ function mapGitFileStatus(
   if (code.startsWith('D')) return 'deleted';
   if (code.startsWith('R')) return 'renamed';
   return 'modified';
+}
+
+function normalizeCategories(
+  categories: KnowledgeCategoryConfig[],
+): KnowledgeCategoryConfig[] {
+  const base =
+    categories.length > 0 ? categories : DEFAULT_KNOWLEDGE_CATEGORIES;
+  return base.map((c) => ({ ...c }));
 }
 
 function buildSnippet(

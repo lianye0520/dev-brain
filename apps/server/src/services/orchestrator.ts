@@ -124,10 +124,12 @@ export class AgentOrchestrator {
             messages: s.messages!,
           }));
 
+        const settings = this.repo.getSettings(userId);
         const result = await this.pipeline.run({
           briefingDate: targetDate,
           segments: distillInput,
           existingSummaries,
+          categories: settings.categories,
           trace,
         });
 
@@ -264,6 +266,11 @@ export class AgentOrchestrator {
       let totalOutputTokens = 0;
 
       try {
+        // 编译前同步最新的用户自定义大目录配置到 WikiStore 与 CompilerAgent
+        const settings = this.repo.getSettings(userId);
+        this.wikiStore.setCategories(settings.categories);
+        await this.wikiStore.ensureCategoryDirs();
+
         const compileRes = await this.compilerAgent.compile({
           cards: approvedCards.map((card) => ({
             id: card.id,
@@ -276,6 +283,7 @@ export class AgentOrchestrator {
             briefingDate: existingBriefing.briefingDate,
           })),
           backend: this.wikiStore,
+          categories: settings.categories,
           trace,
         });
 
@@ -311,7 +319,6 @@ export class AgentOrchestrator {
           durationMs: Date.now() - startedMs,
         });
 
-        const settings = this.repo.getSettings(userId);
         if (settings.gitRemote.enabled && settings.gitRemote.autoPush) {
           void this.wikiStore.pushToRemote(settings.gitRemote);
         }

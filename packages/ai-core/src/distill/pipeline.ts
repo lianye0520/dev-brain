@@ -3,7 +3,12 @@
  * 显式编排：切片（Chunk）-> 降噪与滚动摘要（Triage）-> 脱敏卡片提炼（Abstract）-> 返回待入库结果。
  * 全程采用显式步骤状态机而非黑盒框架，确保每一步均可独立观测、失败安全重试且不会跳过脱敏逻辑。
  */
-import type { SessionSource, SourceRef } from '@devbrain/shared';
+import {
+  DEFAULT_KNOWLEDGE_CATEGORIES,
+  type KnowledgeCategoryConfig,
+  type SessionSource,
+  type SourceRef,
+} from '@devbrain/shared';
 import type { LlmGateway } from '../providers.js';
 import { summarizeText, type TokenUsage, type TraceRecorder } from '../trace.js';
 import {
@@ -49,9 +54,14 @@ export class DistillationPipeline {
     briefingDate: string;
     segments: DistillSegmentInput[];
     existingSummaries?: Map<string, string>;
+    categories?: KnowledgeCategoryConfig[];
     trace: TraceRecorder;
   }): Promise<DistillationRunResult> {
     const { briefingDate, segments, trace } = params;
+    const configuredCategories =
+      params.categories && params.categories.some((c) => !c.archived)
+        ? params.categories
+        : DEFAULT_KNOWLEDGE_CATEGORIES;
     const processedSegmentIds = segments.map((s) => s.id);
 
     if (segments.length === 0) {
@@ -116,6 +126,7 @@ export class DistillationPipeline {
       const triageRes = await runChunkTriage({
         chunk,
         priorRollingSummary: priorSummary,
+        categories: configuredCategories,
         gateway: this.gateway,
         trace,
       });
@@ -173,6 +184,7 @@ export class DistillationPipeline {
       briefingDate,
       highlights,
       segmentLookup,
+      categories: configuredCategories,
       gateway: this.gateway,
       trace,
     });

@@ -35,7 +35,10 @@ async function main(): Promise<void> {
     );
   }
 
-  const wikiStore = new WikiStore(config.wikiDir);
+  const wikiStore = new WikiStore(
+    config.wikiDir,
+    repo.getSettings(config.defaultUserId).categories,
+  );
   await wikiStore.init();
 
   const llmGateway = new VercelAiLlmGateway(loadLlmConfig());

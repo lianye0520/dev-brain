@@ -10,6 +10,7 @@ import { tool, type CoreTool } from 'ai';
 import { z } from 'zod';
 import {
   CardCategorySchema,
+  createWikiPathSchema,
   WikiFrontmatterSchema,
   WikiPathSchema,
   WikiSlugSchema,
@@ -18,6 +19,12 @@ import {
   type WikiPage,
   type WikiSearchHit,
 } from '@devbrain/shared';
+
+/** Wiki 工具集的动态目录白名单约束：区分「允许新建的活跃目录」与「允许读取/更新的已配置目录（含归档）」 */
+export interface WikiToolScopeOptions {
+  activeCategorySlugs?: string[];
+  readableCategorySlugs?: string[];
+}
 
 /**
  * Wiki 存储后端抽象接口（在 apps/server 中由 WikiStore 直接实现）。
@@ -47,28 +54,57 @@ const SearchWikiArgsSchema = z.object({
   limit: z.number().int().min(1).max(20).optional(),
 });
 
-const ReadPageArgsSchema = z.object({
-  path: WikiPathSchema,
-});
+function buildToolSchemas(options?: WikiToolScopeOptions) {
+  const activeSlugs = options?.activeCategorySlugs?.filter(Boolean) ?? [];
+  const readableSlugs = options?.readableCategorySlugs?.filter(Boolean) ?? [];
 
-const CreatePageArgsSchema = z.object({
-  category: CardCategorySchema,
-  slug: WikiSlugSchema,
-  frontmatter: WikiFrontmatterSchema,
-  contentMd: z.string().min(1),
-});
+  const createCategorySchema =
+    activeSlugs.length > 0
+      ? z.enum(activeSlugs as [string, ...string[]])
+      : CardCategorySchema;
 
-const UpdatePageArgsSchema = z.object({
-  path: WikiPathSchema,
-  frontmatter: WikiFrontmatterSchema,
-  contentMd: z.string().min(1),
-  changeSummary: z.string().min(1),
-});
+  const frontmatterCategorySchema =
+    readableSlugs.length > 0
+      ? z.enum(readableSlugs as [string, ...string[]])
+      : CardCategorySchema;
+
+  const dynamicPathSchema =
+    readableSlugs.length > 0
+      ? createWikiPathSchema(readableSlugs)
+      : WikiPathSchema;
+
+  const dynamicFrontmatterSchema = WikiFrontmatterSchema.extend({
+    category: frontmatterCategorySchema,
+  });
+
+  return {
+    ReadPageArgsSchema: z.object({
+      path: dynamicPathSchema,
+    }),
+    CreatePageArgsSchema: z.object({
+      category: createCategorySchema,
+      slug: WikiSlugSchema,
+      frontmatter: dynamicFrontmatterSchema,
+      contentMd: z.string().min(1),
+    }),
+    UpdatePageArgsSchema: z.object({
+      path: dynamicPathSchema,
+      frontmatter: dynamicFrontmatterSchema,
+      contentMd: z.string().min(1),
+      changeSummary: z.string().min(1),
+    }),
+  };
+}
 
 /**
- * 构造传给 Vercel AI SDK generateText 的受限工具定义表。
+ * 构造传给 Vercel AI SDK generateText 的受限工具定义表（支持按当前配置收紧目录白名单）。
  */
-export function createWikiAiTools(): Record<string, CoreTool> {
+export function createWikiAiTools(
+  options?: WikiToolScopeOptions,
+): Record<string, CoreTool> {
+  const { ReadPageArgsSchema, CreatePageArgsSchema, UpdatePageArgsSchema } =
+    buildToolSchemas(options);
+
   return {
     read_index: tool({
       description:
@@ -87,7 +123,7 @@ export function createWikiAiTools(): Record<string, CoreTool> {
     }),
     create_page: tool({
       description:
-        '当没有相近主题的已有词条时，创建一篇全新的 Wiki 词条（不可覆盖已存在页面）。',
+        '当没有相近主题的已有词条时，创建一篇全新的 Wiki 词条（不可覆盖已存在页面，且只能写入活跃未归档目录）。',
       parameters: CreatePageArgsSchema,
     }),
     update_page: tool({
@@ -105,7 +141,11 @@ export async function dispatchWikiTool(
   toolName: string,
   rawArgs: unknown,
   backend: WikiToolBackend,
+  options?: WikiToolScopeOptions,
 ): Promise<{ result: unknown; mutatedPath?: string }> {
+  const { ReadPageArgsSchema, CreatePageArgsSchema, UpdatePageArgsSchema } =
+    buildToolSchemas(options);
+
   switch (toolName) {
     case 'read_index': {
       ReadIndexArgsSchema.parse(rawArgs ?? {});

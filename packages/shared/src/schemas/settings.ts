@@ -4,6 +4,7 @@
  * 刻意不纳入此处的服务端配置结构中。
  */
 import { z } from 'zod';
+import { CardCategorySchema } from './briefing.js';
 
 /** 支持的晚间未审阅兜底推送渠道 */
 export const NotifierTypeSchema = z.enum([
@@ -53,11 +54,54 @@ export const CollectorStatusSchema = z.object({
 });
 export type CollectorStatus = z.infer<typeof CollectorStatusSchema>;
 
+/**
+ * 单个用户自定义知识大目录配置（「目录即提示词」Directory-as-Prompt）。
+ * - slug：目录英文短标识，创建并保存后保持不可变以保护 Git 路径与历史链接；
+ * - description：给 AI 蒸馏与 Wiki 编译 Agent 阅读的分类提示词（说明放什么、不放什么）；
+ * - templateHint：可选的正文 Markdown 结构模板提示；
+ * - archived：停用归档标志（历史文章保留可读与可回滚，但不再向该目录分派新内容）。
+ */
+export const KnowledgeCategoryConfigSchema = z.object({
+  slug: CardCategorySchema,
+  name: z.string().trim().min(1).max(40),
+  description: z.string().trim().min(1).max(400),
+  templateHint: z.string().trim().max(600).optional(),
+  archived: z.boolean().default(false),
+});
+export type KnowledgeCategoryConfig = z.infer<
+  typeof KnowledgeCategoryConfigSchema
+>;
+
+/** 系统默认预置的两个知识大目录，保证新用户开箱即用且向后兼容既有数据 */
+export const DEFAULT_KNOWLEDGE_CATEGORIES: KnowledgeCategoryConfig[] = [
+  {
+    slug: 'career',
+    name: '履历与架构',
+    description:
+      '真实项目实战中收敛的疑难排查、架构设计、技术选型权衡与可量化的工程成果（适合以后写入简历、述职或面试讲解；纯概念学习不放这里）。',
+    templateHint: '## 背景与难题\n\n## 方案与技术权衡\n\n## 结果与收获',
+    archived: false,
+  },
+  {
+    slug: 'knowledge',
+    name: '技术与知识',
+    description:
+      '通用技术概念、工程套路、工具踩坑复盘与阅读/学习总结（适合沉淀成个人长期翻查的知识手册与避坑指南；特定业务项目经历不放这里）。',
+    templateHint: '## 核心概念\n\n## 关键细节与坑点\n\n## 应用场景',
+    archived: false,
+  },
+];
+
 /** 服务端聚合配置对象 */
 export const AppSettingsSchema = z.object({
   schedule: ScheduleConfigSchema,
   notifier: NotifierConfigSchema,
   gitRemote: GitRemoteConfigSchema,
+  categories: z
+    .array(KnowledgeCategoryConfigSchema)
+    .min(1)
+    .max(12)
+    .default(() => DEFAULT_KNOWLEDGE_CATEGORIES.map((c) => ({ ...c }))),
   collectorStatus: CollectorStatusSchema.optional(),
 });
 export type AppSettings = z.infer<typeof AppSettingsSchema>;

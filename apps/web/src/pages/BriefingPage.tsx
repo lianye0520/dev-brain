@@ -16,6 +16,7 @@ import {
 } from '@phosphor-icons/react';
 import type {
   DailyBriefing,
+  KnowledgeCategoryConfig,
   UpdateDraftCardRequest,
 } from '@devbrain/shared';
 import { DraftCardItem } from '../components/DraftCardItem.js';
@@ -28,12 +29,14 @@ import {
 
 interface BriefingPageProps {
   client: DevBrainApiClient;
+  categories: KnowledgeCategoryConfig[];
   onNotify: (notice: ToastNotice) => void;
   onNavigateWiki: () => void;
 }
 
 export function BriefingPage({
   client,
+  categories,
   onNotify,
   onNavigateWiki,
 }: BriefingPageProps) {
@@ -319,6 +322,7 @@ export function BriefingPage({
                 <DraftCardItem
                   key={card.id}
                   card={card}
+                  categories={categories}
                   busy={busyCardId === card.id || submitting}
                   onUpdate={handleUpdateCard}
                 />

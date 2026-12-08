@@ -22,8 +22,36 @@ export const BriefingStatusSchema = z.enum([
 ]);
 export type BriefingStatus = z.infer<typeof BriefingStatusSchema>;
 
-/** 知识沉淀板块：career 对应履历与复杂架构，knowledge 对应方案复盘与知识点 */
-export const CardCategorySchema = z.enum(['career', 'knowledge']);
+/**
+ * 系统保留目录名列表：禁止用户将自定义知识大目录命名为与 Git/系统索引/路由过滤冲突的标识。
+ */
+export const RESERVED_CATEGORY_SLUGS = [
+  'git',
+  'index',
+  'log',
+  'all',
+  'system',
+] as const;
+
+const RESERVED_CATEGORY_SET = new Set<string>(RESERVED_CATEGORY_SLUGS);
+
+/**
+ * 知识沉淀大目录标识（支持默认 career/knowledge 及用户自定义目录，例如 troubleshooting）。
+ * 护栏：只允许小写字母、数字和连字符组成的短横线命名（kebab-case，上限 32 字符），
+ * 并拦截系统保留字，确保可以直接作为安全的本地文件夹与 Git 路径段。
+ */
+export const CardCategorySchema = z
+  .string()
+  .min(1, 'Category slug cannot be empty')
+  .max(32, 'Category slug must be at most 32 characters')
+  .regex(
+    /^[a-z0-9]+(?:-[a-z0-9]+)*$/,
+    'Category slug must be lowercase kebab-case',
+  )
+  .refine(
+    (val) => !RESERVED_CATEGORY_SET.has(val),
+    'Category slug uses a reserved system name',
+  );
 export type CardCategory = z.infer<typeof CardCategorySchema>;
 
 /** 单张卡片的人机审阅状态（compiled 只能由 Wiki 编译流水线成功后内部流转） */

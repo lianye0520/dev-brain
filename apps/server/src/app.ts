@@ -29,7 +29,7 @@ import {
 } from '@devbrain/shared';
 import type { ServerConfig } from './config.js';
 import type { ServerRepository } from './db/repositories.js';
-import { HttpError } from './errors.js';
+import { BadRequestError, HttpError } from './errors.js';
 import { createTokenAuthMiddleware } from './middleware/auth.js';
 import { dispatchNotification } from './notifiers/notifiers.js';
 import {
@@ -73,6 +73,8 @@ export function createApp(deps: AppDeps): Hono {
 
   const app = new Hono();
   const userId = config.defaultUserId;
+  // 装配应用时立即同步数据库里的自定义大目录配置到 WikiStore，保证路由白名单一致
+  wikiStore.setCategories(repo.getSettings(userId).categories);
 
   // 允许跨源 PWA 客户端（如手机独立访问或自定义 SERVER_URL）请求 /api/*
   app.use(
@@ -272,12 +274,48 @@ export function createApp(deps: AppDeps): Hono {
     return c.json(repo.getSettings(userId));
   });
 
-  /** 更新系统设置（定时策略、兜底推送与 Git 远端备份），保存前校验 Cron 与时区并热重载调度器 */
+  /**
+   * 更新系统设置（定时策略、兜底推送、Git 远端备份及知识大目录配置）。
+   * 护栏：
+   * 1. 保存前校验 Cron 表达式与时区；
+   * 2. 校验大目录 slug 无重复、至少保留 1 个未归档活跃目录；
+   * 3. 拦截硬删除已被草稿卡片或 Wiki 词条引用的目录（引导改用 archived=true 停用）。
+   */
   app.put('/api/settings', webAuth, async (c) => {
     const body = await c.req.json();
     const parsed = AppSettingsSchema.parse(body);
     validateScheduleConfig(parsed.schedule);
+
+    const slugSet = new Set<string>();
+    for (const cat of parsed.categories) {
+      if (slugSet.has(cat.slug)) {
+        throw new BadRequestError(`Duplicate category slug: "${cat.slug}"`);
+      }
+      slugSet.add(cat.slug);
+    }
+
+    if (!parsed.categories.some((c) => !c.archived)) {
+      throw new BadRequestError(
+        'At least one active (non-archived) knowledge category is required',
+      );
+    }
+
+    const previous = repo.getSettings(userId);
+    for (const prevCat of previous.categories) {
+      if (!slugSet.has(prevCat.slug)) {
+        const cardCount = repo.countDraftCardsByCategory(userId, prevCat.slug);
+        const pageCount = (await wikiStore.listPages(prevCat.slug)).length;
+        if (cardCount > 0 || pageCount > 0) {
+          throw new BadRequestError(
+            `Cannot delete category "${prevCat.slug}" because it still has ${cardCount} draft card(s) and ${pageCount} Wiki page(s); archive it instead.`,
+          );
+        }
+      }
+    }
+
     const updated = repo.updateSettings(userId, parsed);
+    wikiStore.setCategories(updated.categories);
+    await wikiStore.ensureCategoryDirs();
     scheduler?.reload(updated.schedule);
     return c.json(updated);
   });
@@ -347,6 +385,23 @@ export function createApp(deps: AppDeps): Hono {
     const cardId = c.req.param('id');
     const body = await c.req.json();
     const parsed = UpdateDraftCardRequestSchema.parse(body);
+
+    if (parsed.category !== undefined) {
+      const targetCat = repo
+        .getSettings(userId)
+        .categories.find((cat) => cat.slug === parsed.category);
+      const existingCard = repo.getDraftCardById(userId, cardId);
+      if (
+        existingCard &&
+        existingCard.category !== parsed.category &&
+        (!targetCat || targetCat.archived)
+      ) {
+        throw new BadRequestError(
+          `Cannot move card to unknown or archived category "${parsed.category}"`,
+        );
+      }
+    }
+
     const card = repo.updateDraftCard(userId, cardId, parsed);
     const briefing = repo.refreshBriefingCompletionStatus(
       userId,

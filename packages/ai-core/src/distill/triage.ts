@@ -5,10 +5,34 @@
  * 同时为跨批次/跨天续聊的会话维护压缩后的滚动摘要（rollingSummary）。
  */
 import { z } from 'zod';
-import { CardCategorySchema } from '@devbrain/shared';
+import {
+  CardCategorySchema,
+  DEFAULT_KNOWLEDGE_CATEGORIES,
+  type KnowledgeCategoryConfig,
+} from '@devbrain/shared';
 import type { LlmGateway } from '../providers.js';
 import { summarizeText, type TokenUsage, type TraceRecorder } from '../trace.js';
 import type { SessionChunk } from './chunker.js';
+
+/** 解析当前有效（未归档）的分类目录列表 */
+function resolveActiveCategories(
+  categories?: KnowledgeCategoryConfig[],
+): KnowledgeCategoryConfig[] {
+  const active = (categories ?? DEFAULT_KNOWLEDGE_CATEGORIES).filter(
+    (c) => !c.archived,
+  );
+  return active.length > 0
+    ? active
+    : DEFAULT_KNOWLEDGE_CATEGORIES.filter((c) => !c.archived);
+}
+
+/** 根据有效目录构造带 z.enum 约束的 category 字段校验器（供结构化输出强制选值） */
+function createAllowedSlugSchema(allowedSlugs: string[]) {
+  if (allowedSlugs.length === 0) {
+    return CardCategorySchema;
+  }
+  return z.enum(allowedSlugs as [string, ...string[]]);
+}
 
 /**
  * 降噪阶段提取出的单条高价值素材。
@@ -17,7 +41,7 @@ import type { SessionChunk } from './chunker.js';
  */
 export const ValuableHighlightSchema = z.object({
   topic: z.string().min(1).describe('高价值主题标题'),
-  categoryHint: CardCategorySchema.describe('建议分类：career 或 knowledge'),
+  categoryHint: CardCategorySchema.describe('建议分类目录 slug'),
   keyPoints: z.array(z.string()).default([]).describe('核心要点列表'),
   evidenceSummary: z
     .string()
@@ -35,20 +59,55 @@ export const TriageResultSchema = z.object({
 });
 export type TriageResult = z.infer<typeof TriageResultSchema>;
 
-const TRIAGE_SYSTEM_PROMPT = `你是 DevBrain 的研发信息降噪助手。
+/**
+ * 按当前有效大目录构造动态降噪结构化契约，把 categoryHint 收敛到用户配置目录内。
+ */
+export function createTriageResultSchema(allowedSlugs: string[]) {
+  const slugEnum = createAllowedSlugSchema(allowedSlugs);
+  const dynamicHighlight = z.object({
+    topic: z.string().min(1).describe('高价值主题标题'),
+    categoryHint: slugEnum.describe(
+      `建议分类目录，只能从 [${allowedSlugs.join(', ')}] 中选一个`,
+    ),
+    keyPoints: z.array(z.string()).default([]).describe('核心要点列表'),
+    evidenceSummary: z
+      .string()
+      .default('')
+      .describe('来自原文的事实依据简述，可留空由要点兜底'),
+  });
+  return z.object({
+    hasValue: z.boolean(),
+    discardReason: z.string().nullish(),
+    valuableHighlights: z.array(dynamicHighlight).default([]),
+    updatedRollingSummary: z.string().default(''),
+  });
+}
+
+/**
+ * 基于用户自定义「目录即提示词（Directory-as-Prompt）」动态生成降噪系统提示词。
+ */
+export function buildTriageSystemPrompt(
+  categories: KnowledgeCategoryConfig[],
+): string {
+  const active = resolveActiveCategories(categories);
+  const categoryGuide = active
+    .map((cat) => `- \`${cat.slug}\`（${cat.name}）：${cat.description}`)
+    .join('\n');
+
+  return `你是 DevBrain 的研发信息降噪助手。
 你的任务是阅读一段编码 Agent 会话或技术学习记录，判断其中是否包含值得长期沉淀的内容，并过滤噪音。
 
 【应丢弃的噪音（hasValue = false）】
 - 寒暄、确认收到、简单的命令/语法查询（如“ls 怎么按时间排序”）
 - 尚未收敛、没有得出有效结论的纯报错贴图或盲目试错过程
 
-【应保留的高价值内容（hasValue = true）】
-- 经过多轮排查或讨论才收敛的疑难 Bug 根因与解决思路
-- 真实业务需求中的架构设计、技术选型与权衡（归为 career）
-- 复盘可复用的工程方案、踩坑总结、或系统学习的后端/全栈知识点（归为 knowledge）
+【应保留的高价值内容与推荐大目录（hasValue = true）】
+请根据以下用户定义的大目录职责说明，为每条亮点选择最匹配的 categoryHint（只能从列出的英文 slug 中选取）：
+${categoryGuide}
 
 请同时输出一份不超过 300 字的 updatedRollingSummary，总结本会话到目前为止的背景与核心进展，供后续续聊批次衔接上下文。
 全部输出使用简洁准确的中文。`;
+}
 
 /**
  * 对单个上下文块执行降噪与价值筛选，并将耗时与 Token 写入 TraceRecorder。
@@ -56,10 +115,13 @@ const TRIAGE_SYSTEM_PROMPT = `你是 DevBrain 的研发信息降噪助手。
 export async function runChunkTriage(params: {
   chunk: SessionChunk;
   priorRollingSummary?: string;
+  categories?: KnowledgeCategoryConfig[];
   gateway: LlmGateway;
   trace: TraceRecorder;
 }): Promise<{ result: TriageResult; usage: TokenUsage; modelId: string }> {
   const { chunk, priorRollingSummary, gateway, trace } = params;
+  const activeCategories = resolveActiveCategories(params.categories);
+  const allowedSlugs = activeCategories.map((c) => c.slug);
   const startedAt = Date.now();
 
   const promptParts = [
@@ -76,9 +138,9 @@ export async function runChunkTriage(params: {
   try {
     const { object, usage, modelId } = await gateway.generateStructured({
       role: 'fast',
-      system: TRIAGE_SYSTEM_PROMPT,
+      system: buildTriageSystemPrompt(activeCategories),
       prompt,
-      schema: TriageResultSchema,
+      schema: createTriageResultSchema(allowedSlugs),
       schemaName: 'SessionChunkTriage',
     });
 

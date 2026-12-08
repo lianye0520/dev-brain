@@ -3,7 +3,11 @@
  * 协调四个主工作区标签切换、全局鉴权门禁（401 自动切回 AuthGate）、采集器状态同步以及 Toast 提示。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CollectorStatus } from '@devbrain/shared';
+import {
+  DEFAULT_KNOWLEDGE_CATEGORIES,
+  type CollectorStatus,
+  type KnowledgeCategoryConfig,
+} from '@devbrain/shared';
 import {
   AppShell,
   type AppTab,
@@ -31,6 +35,9 @@ export function App() {
   const [authRequired, setAuthRequired] = useState(false);
   const [collectorStatus, setCollectorStatus] =
     useState<CollectorStatus | null>(null);
+  const [categories, setCategories] = useState<KnowledgeCategoryConfig[]>(() =>
+    DEFAULT_KNOWLEDGE_CATEGORIES.map((c) => ({ ...c })),
+  );
   const [toast, setToast] = useState<ToastNotice | null>(null);
 
   const client = useMemo(
@@ -52,19 +59,22 @@ export function App() {
     return () => clearTimeout(timer);
   }, [toast]);
 
-  const refreshCollectorStatus = useCallback(async () => {
+  const refreshAppSettings = useCallback(async () => {
     if (authRequired) return;
     try {
       const settings = await client.getSettings();
       setCollectorStatus(settings.collectorStatus ?? null);
+      if (settings.categories && settings.categories.length > 0) {
+        setCategories(settings.categories);
+      }
     } catch {
       // 401 已由 onUnauthorized 处理，其余网络错误留给当前页面感知
     }
   }, [authRequired, client]);
 
   useEffect(() => {
-    void refreshCollectorStatus();
-  }, [refreshCollectorStatus, connection]);
+    void refreshAppSettings();
+  }, [refreshAppSettings, connection]);
 
   if (authRequired) {
     return (
@@ -92,6 +102,7 @@ export function App() {
       {activeTab === 'briefing' && (
         <BriefingPage
           client={client}
+          categories={categories}
           onNotify={notify}
           onNavigateWiki={() => setActiveTab('wiki')}
         />
@@ -103,7 +114,9 @@ export function App() {
           onNavigateBriefing={() => setActiveTab('briefing')}
         />
       )}
-      {activeTab === 'wiki' && <WikiPage client={client} onNotify={notify} />}
+      {activeTab === 'wiki' && (
+        <WikiPage client={client} categories={categories} onNotify={notify} />
+      )}
       {activeTab === 'runs' && (
         <RunsSettingsPage
           client={client}
@@ -111,6 +124,12 @@ export function App() {
           onUpdateConnection={(next) => {
             setConnection(next);
             connectionRef.current = next;
+          }}
+          onSettingsUpdated={(updated) => {
+            setCategories(updated.categories);
+            if (updated.collectorStatus !== undefined) {
+              setCollectorStatus(updated.collectorStatus);
+            }
           }}
           onNotify={notify}
         />

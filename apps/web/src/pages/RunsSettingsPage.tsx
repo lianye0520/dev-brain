@@ -6,9 +6,12 @@
  */
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
+  Archive,
   CheckCircle,
   Clock,
+  FolderPlus,
   TerminalWindow,
+  Trash,
   Warning,
   XCircle,
 } from '@phosphor-icons/react';
@@ -16,6 +19,7 @@ import type {
   AgentRun,
   AgentRunType,
   AppSettings,
+  KnowledgeCategoryConfig,
   NotifierType,
 } from '@devbrain/shared';
 import type { ToastNotice } from '../components/AppShell.js';
@@ -33,6 +37,7 @@ interface RunsSettingsPageProps {
   client: DevBrainApiClient;
   connection: ConnectionConfig;
   onUpdateConnection: (next: ConnectionConfig) => void;
+  onSettingsUpdated?: (settings: AppSettings) => void;
   onNotify: (notice: ToastNotice) => void;
 }
 
@@ -43,6 +48,7 @@ export function RunsSettingsPage({
   client,
   connection,
   onUpdateConnection,
+  onSettingsUpdated,
   onNotify,
 }: RunsSettingsPageProps) {
   const [subTab, setSubTab] = useState<SubTab>('runs');
@@ -59,6 +65,10 @@ export function RunsSettingsPage({
 
   // 服务端配置与调度器状态
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  // 记录已持久化到服务端的目录 slug，锁定其不可修改，防止改名破坏 Git Wiki 路径
+  const [savedCategorySlugs, setSavedCategorySlugs] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [schedulerStatus, setSchedulerStatus] =
     useState<SchedulerHealthStatus | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -94,6 +104,7 @@ export function RunsSettingsPage({
         client.health().catch(() => null),
       ]);
       setSettings(data);
+      setSavedCategorySlugs(new Set(data.categories.map((c) => c.slug)));
       if (healthRes?.scheduler) {
         setSchedulerStatus(healthRes.scheduler);
       }
@@ -144,13 +155,15 @@ export function RunsSettingsPage({
     try {
       const updated = await client.updateSettings(settings);
       setSettings(updated);
+      setSavedCategorySlugs(new Set(updated.categories.map((c) => c.slug)));
+      onSettingsUpdated?.(updated);
       const healthRes = await client.health().catch(() => null);
       if (healthRes?.scheduler) {
         setSchedulerStatus(healthRes.scheduler);
       }
       onNotify({
         type: 'success',
-        message: '服务端设置已保存，定时调度规则已即时热重载。',
+        message: '服务端设置已保存，知识大目录与定时调度规则已即时生效。',
       });
     } catch (err) {
       onNotify({
@@ -160,6 +173,67 @@ export function RunsSettingsPage({
     } finally {
       setSavingSettings(false);
     }
+  }
+
+  /** 更新单个大目录字段 */
+  function updateCategoryAt(
+    idx: number,
+    patch: Partial<KnowledgeCategoryConfig>,
+  ) {
+    if (!settings) return;
+    const next = settings.categories.map((item, i) =>
+      i === idx ? { ...item, ...patch } : item,
+    );
+    setSettings({ ...settings, categories: next });
+  }
+
+  /** 新增一条待编辑的自定义知识大目录（默认生成不重复的示例 slug，可由用户修改） */
+  function handleAddCategory() {
+    if (!settings) return;
+    if (settings.categories.length >= 12) {
+      onNotify({
+        type: 'error',
+        message: '一级知识大目录最多支持 12 个，细粒度主题建议交给 #标签 管理。',
+      });
+      return;
+    }
+
+    const existing = new Set(settings.categories.map((c) => c.slug));
+    let n = 1;
+    let candidate = 'custom-topic';
+    while (existing.has(candidate)) {
+      n += 1;
+      candidate = `custom-topic-${n}`;
+    }
+
+    setSettings({
+      ...settings,
+      categories: [
+        ...settings.categories,
+        {
+          slug: candidate,
+          name: '新知识板块',
+          description:
+            '请用 1~2 句话告诉 Agent 这里放什么内容、不放什么内容（例如：只收线上故障排查与根因定位）。',
+          templateHint: '## 核心背景\n\n## 关键方案与细节\n\n## 总结与适用场景',
+          archived: false,
+        },
+      ],
+    });
+  }
+
+  /** 删除大目录项（未保存目录直接移除；已保存目录若含数据会被服务端安全拦截并引导归档） */
+  function handleRemoveCategory(idx: number) {
+    if (!settings) return;
+    if (settings.categories.length <= 1) {
+      onNotify({
+        type: 'error',
+        message: '至少需要保留 1 个知识大目录。',
+      });
+      return;
+    }
+    const next = settings.categories.filter((_, i) => i !== idx);
+    setSettings({ ...settings, categories: next });
   }
 
   /** 发送一次即时测试通知，直接验证表单里填写的飞书/Bark/Webhook 地址与密钥 */
@@ -436,7 +510,152 @@ export function RunsSettingsPage({
               onSubmit={handleSaveSettings}
               className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-5"
             >
+              {/* 2A. 自定义知识大目录（Directory-as-Prompt） */}
               <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      知识大目录与 AI 分类提示词
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      建议保持 2~6 个职责清晰的目录，细粒度主题靠 #标签 聚合；已有内容的目录可停用归档，保留历史文件。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAddCategory}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600 bg-white px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                  >
+                    <FolderPlus size={15} />
+                    + 新增知识大目录
+                  </button>
+                </div>
+
+                <div className="space-y-3">
+                  {settings.categories.map((cat, idx) => {
+                    const isLockedSlug = savedCategorySlugs.has(cat.slug);
+                    return (
+                      <div
+                        key={`${idx}-${isLockedSlug ? cat.slug : 'draft'}`}
+                        className={`rounded-xl border p-3.5 space-y-3 ${
+                          cat.archived
+                            ? 'border-slate-200 bg-slate-50/70 opacity-80'
+                            : 'border-slate-200 bg-white'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 text-xs">
+                            <span className="font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                              {cat.slug || 'unassigned'}/
+                            </span>
+                            {cat.archived ? (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-medium">
+                                已归档停用
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">
+                                活跃分类中
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateCategoryAt(idx, {
+                                  archived: !cat.archived,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                            >
+                              <Archive size={13} />
+                              {cat.archived ? '恢复启用' : '归档停用'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveCategory(idx)}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Trash size={13} />
+                              删除
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-medium text-slate-700 mb-1">
+                              中文名称
+                            </label>
+                            <input
+                              type="text"
+                              value={cat.name}
+                              onChange={(e) =>
+                                updateCategoryAt(idx, { name: e.target.value })
+                              }
+                              placeholder="例如：线上排障录"
+                              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-emerald-600 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-medium text-slate-700 mb-1">
+                              英文目录标识（slug{isLockedSlug ? '，已保存锁定' : '，仅限小写字母/数字/连字符'}）
+                            </label>
+                            <input
+                              type="text"
+                              value={cat.slug}
+                              disabled={isLockedSlug}
+                              onChange={(e) =>
+                                updateCategoryAt(idx, {
+                                  slug: e.target.value.toLowerCase(),
+                                })
+                              }
+                              placeholder="troubleshooting"
+                              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono focus:border-emerald-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">
+                            给 Agent 的分类提示词（说明放什么、不放什么）
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={cat.description}
+                            onChange={(e) =>
+                              updateCategoryAt(idx, {
+                                description: e.target.value,
+                              })
+                            }
+                            className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs sm:text-sm focus:border-emerald-600 focus:outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">
+                            期望正文结构模板（可选，Markdown 二级标题骨架）
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={cat.templateHint ?? ''}
+                            onChange={(e) =>
+                              updateCategoryAt(idx, {
+                                templateHint: e.target.value || undefined,
+                              })
+                            }
+                            placeholder={'## 故障现象\n\n## 根因定位\n\n## 修复与预防'}
+                            className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-mono focus:border-emerald-600 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-slate-100 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold text-slate-900">
                     每日定时调度策略
