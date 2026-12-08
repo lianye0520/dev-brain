@@ -16,6 +16,8 @@ import {
 } from '@devbrain/shared';
 import { CodexAdapter } from '../adapters/codex-adapter.js';
 import { GeminiAdapter } from '../adapters/gemini-adapter.js';
+import { TraeAdapter } from '../adapters/trae-adapter.js';
+import { WorkBuddyAdapter } from '../adapters/workbuddy-adapter.js';
 import type { CollectorConfig } from '../config.js';
 import { CollectorDaemon } from '../daemon/collector-daemon.js';
 import { OfflineQueueStore } from '../daemon/offline-queue.js';
@@ -95,6 +97,8 @@ describe('CollectorDaemon end-to-end', () => {
       codexDir,
       antigravityDir: brainDir,
       geminiCliDir: cliDir,
+      traeMemoryDirs: [],
+      workbuddyDir: path.join(root, 'workbuddy'),
       debounceMs: 50,
       pollIntervalMs: 60_000,
       heartbeatIntervalMs: 60_000,
@@ -216,5 +220,108 @@ describe('CollectorDaemon end-to-end', () => {
     expect(deltaSummary.accepted).toBe(1);
     expect(uploadedBatches[1]?.[0]?.seq).toBe(2);
     expect(heartbeats.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('skips old unrecorded files outside initialLookbackDays while ingesting recent Trae and WorkBuddy sessions', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'devbrain-lookback-'));
+    tempDirs.push(root);
+
+    const traeDir = path.join(root, 'trae-memory');
+    const wbDir = path.join(root, 'wb-projects');
+    const recentTraeDay = path.join(traeDir, '-Users-dev-project-app--p2-1111', '20261208');
+    const oldWbProj = path.join(wbDir, 'Users-dev-project-old');
+    await fs.mkdir(recentTraeDay, { recursive: true });
+    await fs.mkdir(oldWbProj, { recursive: true });
+
+    const recentFile = path.join(recentTraeDay, 'session_memory_recent1.jsonl');
+    const oldFile = path.join(oldWbProj, 'old-wb-session.jsonl');
+
+    await fs.writeFile(
+      recentFile,
+      JSON.stringify({
+        intent: '今天的架构学习讨论',
+        actions: ['梳理事件总线'],
+        outcome: '完成收口',
+        learned: ['明确防重入状态机边界'],
+        message_summary_time: '2026-12-08 16:00:00',
+      }) + '\n',
+      'utf8',
+    );
+
+    await fs.writeFile(
+      oldFile,
+      JSON.stringify({
+        type: 'message',
+        role: 'user',
+        sessionId: 'old-wb-session',
+        timestamp: Date.now() - 10 * 86_400_000,
+        content: [{ type: 'input_text', text: '<user_query>10天前的历史对话</user_query>' }],
+      }) + '\n',
+      'utf8',
+    );
+    // 将老文件 mtime 拨回 10 天前，触发冷启动窗口跳过保护
+    const tenDaysAgo = new Date(Date.now() - 10 * 86_400_000);
+    await fs.utimes(oldFile, tenDaysAgo, tenDaysAgo);
+
+    const config: CollectorConfig = {
+      serverUrl: 'http://127.0.0.1:3100',
+      apiToken: undefined,
+      stateFile: path.join(root, 'state.json'),
+      queueFile: path.join(root, 'queue.json'),
+      sanitizeRulesFile: path.join(root, 'rules.json'),
+      codexDir: path.join(root, 'codex'),
+      antigravityDir: path.join(root, 'brain'),
+      geminiCliDir: path.join(root, 'cli'),
+      traeMemoryDirs: [traeDir],
+      workbuddyDir: wbDir,
+      initialLookbackDays: 2,
+      debounceMs: 50,
+      pollIntervalMs: 60_000,
+      heartbeatIntervalMs: 60_000,
+      maxToolOutputChars: 1200,
+      collectorVersion: '0.1.0',
+    };
+
+    const sentSources: string[] = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/api/ingest/segments')) {
+        const body = IngestSegmentsRequestSchema.parse(JSON.parse(String(init?.body)));
+        for (const seg of body.segments) {
+          sentSources.push(seg.source);
+        }
+        return new Response(
+          JSON.stringify({
+            accepted: body.segments.length,
+            deduplicated: 0,
+            segmentIds: body.segments.map((_, idx) => `seg-${idx}`),
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const daemon = new CollectorDaemon({
+      config,
+      adapters: [new TraeAdapter([traeDir]), new WorkBuddyAdapter(wbDir)],
+      sanitizer: new LocalSanitizer({
+        companyNames: [],
+        projectCodenames: [],
+        tablePrefixes: [],
+        customTerms: [],
+        customRegexes: [],
+      }),
+      stateStore: new CursorStateStore(config.stateFile),
+      offlineQueue: new OfflineQueueStore(config.queueFile),
+      serverClient: new CollectorServerClient(config.serverUrl, undefined, mockFetch),
+      hostname: 'test-host',
+    });
+
+    const summary = await daemon.scanAndFlushOnce();
+    expect(summary.scannedFiles).toBe(1);
+    expect(summary.newSegments).toBe(1);
+    expect(summary.accepted).toBe(1);
+    expect(sentSources).toEqual(['trae']);
   });
 });

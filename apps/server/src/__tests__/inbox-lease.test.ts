@@ -386,4 +386,45 @@ describe('Inbox persistent lease state machine', () => {
     expect(recoveredRow?.inboxStatus).toBe('pending');
     expect(recoveredRow?.leaseToken).toBeNull();
   });
+
+  it('按 sources 过滤认领时仅锁定指定来源，其余来源保持 pending', async () => {
+    const { repo } = await createTempDb();
+    repo.ingestSegments('local', [
+      {
+        source: 'codex',
+        externalSessionId: 'sess-filter-codex',
+        seq: 0,
+        contentHash: 'h-filter-codex',
+        capturedAt: '2026-12-08T03:00:00.000Z',
+        messages: [{ role: 'user', content: 'codex backlog' }],
+        redactionMeta: { totalHits: 0, ruleCounts: {} },
+      },
+      {
+        source: 'trae',
+        externalSessionId: 'sess-filter-trae',
+        seq: 0,
+        contentHash: 'h-filter-trae',
+        capturedAt: '2026-12-08T03:01:00.000Z',
+        messages: [{ role: 'user', content: 'trae target' }],
+        redactionMeta: { totalHits: 0, ruleCounts: {} },
+      },
+      {
+        source: 'workbuddy',
+        externalSessionId: 'sess-filter-wb',
+        seq: 0,
+        contentHash: 'h-filter-wb',
+        capturedAt: '2026-12-08T03:02:00.000Z',
+        messages: [{ role: 'user', content: 'workbuddy target' }],
+        redactionMeta: { totalHits: 0, ruleCounts: {} },
+      },
+    ]);
+
+    const leased = repo.leaseUndistilledSegments('local', {
+      sources: ['trae', 'workbuddy'],
+    });
+    expect(leased.segments.map((s) => s.source)).toEqual(['trae', 'workbuddy']);
+
+    const remainingPending = repo.leaseUndistilledSegments('local');
+    expect(remainingPending.segments.map((s) => s.source)).toEqual(['codex']);
+  });
 });

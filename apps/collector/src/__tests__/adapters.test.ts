@@ -10,6 +10,8 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CodexAdapter } from '../adapters/codex-adapter.js';
 import { GeminiAdapter } from '../adapters/gemini-adapter.js';
+import { TraeAdapter } from '../adapters/trae-adapter.js';
+import { WorkBuddyAdapter } from '../adapters/workbuddy-adapter.js';
 
 const tempDirs: string[] = [];
 
@@ -247,5 +249,224 @@ describe('CodexAdapter & GeminiAdapter', () => {
     expect(cli2.messages).toHaveLength(1);
     expect(cli2.messages[0]?.content).toBe('work stealing 怎么触发？');
     expect(cli2.nextCursor.seq).toBe(2);
+  });
+
+  it('parses Trae CN session_memory JSONL, isolates cross-day seq, and skips non-session markdown files', async () => {
+    const traeProjectsDir = await makeTempDir('devbrain-trae-');
+    const namedDay1 = path.join(
+      traeProjectsDir,
+      '-Users-dev-project-invest-cockpit--p2-e3a6e56853ad',
+      '20261207',
+    );
+    const namedDay2 = path.join(
+      traeProjectsDir,
+      '-Users-dev-project-invest-cockpit--p2-e3a6e56853ad',
+      '20261208',
+    );
+    const chineseDashDir = path.join(
+      traeProjectsDir,
+      '-Users-dev-project---------p2-21258457',
+      '20261208',
+    );
+    await fs.mkdir(namedDay1, { recursive: true });
+    await fs.mkdir(namedDay2, { recursive: true });
+    await fs.mkdir(chineseDashDir, { recursive: true });
+
+    const sessFile1 = path.join(namedDay1, 'session_memory_sessabc123.jsonl');
+    const sessFile2 = path.join(namedDay2, 'session_memory_sessabc123.jsonl');
+    const dashSessFile = path.join(chineseDashDir, 'session_memory_sesscn01.jsonl');
+    await fs.writeFile(path.join(namedDay2, 'topics.md'), '# Topics\n', 'utf8');
+    await fs.writeFile(
+      path.join(traeProjectsDir, '-Users-dev-project-invest-cockpit--p2-e3a6e56853ad', 'project_memory.md'),
+      '# Project\n',
+      'utf8',
+    );
+
+    await fs.writeFile(
+      sessFile1,
+      JSON.stringify({
+        intent: '排查前端状态竞态问题',
+        actions: ['复现请求并发顺序错乱', '引入 AbortController 取消旧请求'],
+        outcome: '彻底消除切tab时旧响应覆盖新状态的竞态',
+        learned: ['AbortController 是异步列表查询去重的高性价比手段'],
+        message_summary_time: '2026-12-07 20:15:00',
+        message_id: 'm1',
+      }) + '\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      sessFile2,
+      JSON.stringify({
+        intent: '总结原子 SQL 防超卖方案',
+        actions: ['把查询+扣减两步合成单条条件 UPDATE'],
+        outcome: '避免高并发库存扣成负数',
+        learned: ['UPDATE stock SET qty = qty - 1 WHERE id = ? AND qty >= 1 保证原子性'],
+        message_summary_time: '2026-12-08 10:08:01',
+        message_id: 'm2',
+      }) + '\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      dashSessFile,
+      JSON.stringify({
+        intent: '学习 Docker 多阶段构建瘦身',
+        actions: ['拆分为 builder 和 runtime 阶段'],
+        outcome: '镜像体积从 1.2GB 降到 180MB',
+        learned: ['生产阶段只拷贝 dist 与 prod dependencies'],
+        message_summary_time: '2026-12-08 11:00:00',
+        message_id: 'm3',
+      }) + '\n',
+      'utf8',
+    );
+
+    const adapter = new TraeAdapter([traeProjectsDir]);
+    const discovered = await adapter.discoverFiles();
+    expect(discovered).toEqual([dashSessFile, sessFile1, sessFile2].sort());
+
+    const day1Res = await adapter.readIncremental(sessFile1);
+    expect(day1Res.externalSessionId).toBe('sessabc123-20261207');
+    expect(day1Res.projectName).toBe('invest-cockpit');
+    expect(day1Res.messages).toHaveLength(2);
+    expect(day1Res.messages[0]?.role).toBe('user');
+    expect(day1Res.messages[0]?.content).toBe('排查前端状态竞态问题');
+    expect(day1Res.messages[1]?.role).toBe('assistant');
+    expect(day1Res.messages[1]?.content).toContain('结论：彻底消除切tab时旧响应覆盖新状态的竞态');
+    expect(day1Res.messages[1]?.content).toContain('关键动作：');
+    expect(day1Res.messages[1]?.content).toContain('沉淀要点：');
+    expect(day1Res.nextCursor.seq).toBe(1);
+
+    const day2Res = await adapter.readIncremental(sessFile2);
+    expect(day2Res.externalSessionId).toBe('sessabc123-20261208');
+
+    const dashRes = await adapter.readIncremental(dashSessFile);
+    expect(dashRes.projectName).toBeUndefined();
+
+    // 追加一行不完整半行时游标不前进，补齐换行后 seq 递增为 2
+    const partial = JSON.stringify({
+      intent: '追问行锁升级条件',
+      actions: [],
+      outcome: '无索引条件 UPDATE 会触发表锁/全间隙锁',
+      learned: [],
+      message_summary_time: '2026-12-08 10:15:00',
+    });
+    await fs.appendFile(sessFile2, partial, 'utf8');
+    const mid = await adapter.readIncremental(sessFile2, day2Res.nextCursor);
+    expect(mid.messages).toEqual([]);
+    expect(mid.nextCursor.byteOffset).toBe(day2Res.nextCursor.byteOffset);
+
+    await fs.appendFile(sessFile2, '\n', 'utf8');
+    const delta = await adapter.readIncremental(sessFile2, mid.nextCursor);
+    expect(delta.messages).toHaveLength(2);
+    expect(delta.nextCursor.seq).toBe(2);
+  });
+
+  it('parses WorkBuddy JSONL, strips system-reminder tags, skips noise/summaries, and ignores rollback files', async () => {
+    const wbRoot = await makeTempDir('devbrain-wb-');
+    const projDir = path.join(wbRoot, 'Users-dev-project-ai-helper');
+    await fs.mkdir(projDir, { recursive: true });
+
+    const sessFile = path.join(projDir, 'wb-sess-001.jsonl');
+    const rollbackFile = path.join(projDir, 'wb-sess-001.file-rollback.ndjson');
+    await fs.writeFile(rollbackFile, '{"type":"snapshot"}\n', 'utf8');
+
+    const lines = [
+      JSON.stringify({
+        type: 'file-history-snapshot',
+        timestamp: 1796000000000,
+      }),
+      JSON.stringify({
+        type: 'message',
+        role: 'user',
+        sessionId: 'wb-sess-001',
+        cwd: '/Users/dev/project/ai-helper',
+        timestamp: 1796000001000,
+        content: [
+          {
+            type: 'input_text',
+            text: '<system-reminder data-role="user-context">\n<user_info>OS: darwin</user_info>\n</system-reminder>\n\n<user_query>向量检索里的 HNSW 为什么比 IVF 更适合内存低延迟场景？</user_query>',
+          },
+        ],
+      }),
+      JSON.stringify({
+        type: 'reasoning',
+        timestamp: 1796000002000,
+        content: { text: 'internal thinking' },
+      }),
+      JSON.stringify({
+        type: 'function_call',
+        name: 'read_file',
+        timestamp: 1796000003000,
+      }),
+      JSON.stringify({
+        type: 'message',
+        role: 'assistant',
+        sessionId: 'wb-sess-001',
+        cwd: '/Users/dev/project/ai-helper',
+        timestamp: 1796000005000,
+        content: [
+          {
+            type: 'output_text',
+            text: 'HNSW 通过分层可导航小世界图直接跳转高密度邻居节点，查询复杂度接近 O(log N)。',
+          },
+        ],
+      }),
+      JSON.stringify({
+        type: 'message',
+        role: 'user',
+        sessionId: 'wb-sess-001',
+        timestamp: 1796000006000,
+        content: [
+          {
+            type: 'input_text',
+            text: '<conversation_history_summary>\nSummary:\nOld compressed summary\n</conversation_history_summary>',
+          },
+        ],
+      }),
+    ];
+
+    await fs.writeFile(sessFile, `${lines.join('\n')}\n`, 'utf8');
+
+    const adapter = new WorkBuddyAdapter(wbRoot);
+    const discovered = await adapter.discoverFiles();
+    expect(discovered).toEqual([sessFile]);
+    expect(adapter.matchesFile(rollbackFile)).toBe(false);
+
+    const first = await adapter.readIncremental(sessFile);
+    expect(first.externalSessionId).toBe('wb-sess-001');
+    expect(first.projectName).toBe('ai-helper');
+    expect(first.messages).toHaveLength(2);
+    expect(first.messages[0]).toEqual({
+      role: 'user',
+      content: '向量检索里的 HNSW 为什么比 IVF 更适合内存低延迟场景？',
+      timestamp: new Date(1796000001000).toISOString(),
+    });
+    expect(first.messages[1]).toEqual({
+      role: 'assistant',
+      content: 'HNSW 通过分层可导航小世界图直接跳转高密度邻居节点，查询复杂度接近 O(log N)。',
+      timestamp: new Date(1796000005000).toISOString(),
+    });
+    expect(first.nextCursor.seq).toBe(1);
+
+    // 追加下一条用户追问，验证增量读取
+    await fs.appendFile(
+      sessFile,
+      JSON.stringify({
+        type: 'message',
+        role: 'user',
+        sessionId: 'wb-sess-001',
+        timestamp: 1796000010000,
+        content: [
+          {
+            type: 'input_text',
+            text: '<system-reminder>ctx</system-reminder><user_query>efSearch 参数怎么调？</user_query>',
+          },
+        ],
+      }) + '\n',
+      'utf8',
+    );
+    const second = await adapter.readIncremental(sessFile, first.nextCursor);
+    expect(second.messages).toHaveLength(1);
+    expect(second.messages[0]?.content).toBe('efSearch 参数怎么调？');
+    expect(second.nextCursor.seq).toBe(2);
   });
 });

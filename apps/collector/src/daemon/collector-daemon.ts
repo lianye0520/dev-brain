@@ -152,11 +152,27 @@ export class CollectorDaemon {
     let stateDirty = false;
     let queueDirty = false;
 
+    const lookbackDays = this.deps.config.initialLookbackDays ?? 0;
+    const lookbackCutoffMs =
+      lookbackDays > 0 ? Date.now() - lookbackDays * 86_400_000 : 0;
+
     for (const adapter of this.deps.adapters) {
       const files = await adapter.discoverFiles();
       for (const filePath of files) {
-        scannedFiles += 1;
         const prevCursor = this.deps.stateStore.get(filePath);
+        // 冷启动回溯护栏：首次遇到且早于窗口期的历史老文件先跳过（不写入游标，日后继续在该文件聊天时会自动纳入）
+        if (!prevCursor && lookbackCutoffMs > 0) {
+          try {
+            const stat = await fs.stat(filePath);
+            if (stat.mtimeMs < lookbackCutoffMs) {
+              continue;
+            }
+          } catch {
+            continue;
+          }
+        }
+
+        scannedFiles += 1;
         const readRes = await adapter.readIncremental(filePath, prevCursor);
 
         const cursorChanged =

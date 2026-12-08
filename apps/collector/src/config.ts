@@ -1,7 +1,7 @@
 /**
  * 本地采集器配置加载模块。
  * 负责读取服务端上报地址、API Token、本机游标/离线队列路径、
- * 纯本地脱敏黑名单路径以及 Codex / Gemini 日志探测目录。
+ * 纯本地脱敏黑名单路径以及 Codex / Gemini / Trae / WorkBuddy 日志探测目录与冷启动回溯窗口。
  */
 import os from 'node:os';
 import path from 'node:path';
@@ -24,6 +24,12 @@ export interface CollectorConfig {
   antigravityDir: string;
   /** Gemini CLI 会话日志目录 */
   geminiCliDir: string;
+  /** Trae CN / 国际版 session_memory 根目录列表 */
+  traeMemoryDirs: string[];
+  /** WorkBuddy 会话项目目录 */
+  workbuddyDir: string;
+  /** 冷启动时仅回溯最近 N 天的未记录文件（0 或未设表示不限制），防止首次接管海量历史会话 */
+  initialLookbackDays?: number;
   /** 文件变更后的防抖等待毫秒数，避免 AI 输出半截频繁上报 */
   debounceMs: number;
   /** 定时全目录轮询兜底间隔毫秒数 */
@@ -86,6 +92,16 @@ export function loadCollectorConfig(
       env.GEMINI_CLI_TMP_DIR?.trim() || path.join(homeDir, '.gemini', 'tmp'),
       homeDir,
     ),
+    traeMemoryDirs: parsePathList(env.TRAE_MEMORY_DIRS, homeDir, [
+      path.join(homeDir, '.trae-cn', 'memory', 'projects'),
+      path.join(homeDir, '.trae', 'memory', 'projects'),
+    ]),
+    workbuddyDir: expandHome(
+      env.WORKBUDDY_PROJECTS_DIR?.trim() ||
+        path.join(homeDir, '.workbuddy', 'projects'),
+      homeDir,
+    ),
+    initialLookbackDays: parseNonNegativeInt(env.COLLECTOR_LOOKBACK_DAYS, 2),
     debounceMs: parsePositiveInt(env.COLLECTOR_DEBOUNCE_MS, 15_000),
     pollIntervalMs: parsePositiveInt(env.COLLECTOR_POLL_INTERVAL_MS, 60_000),
     heartbeatIntervalMs: parsePositiveInt(
@@ -106,6 +122,26 @@ function expandHome(targetPath: string, homeDir: string): string {
     return path.join(homeDir, targetPath.slice(2));
   }
   return path.resolve(targetPath);
+}
+
+function parsePathList(
+  raw: string | undefined,
+  homeDir: string,
+  fallback: string[],
+): string[] {
+  if (!raw || !raw.trim()) return fallback;
+  const items = raw
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => expandHome(p, homeDir));
+  return items.length > 0 ? items : fallback;
+}
+
+function parseNonNegativeInt(raw: string | undefined, fallback: number): number {
+  if (!raw || !raw.trim()) return fallback;
+  const n = Number(raw.trim());
+  return Number.isInteger(n) && n >= 0 ? n : fallback;
 }
 
 function parsePositiveInt(raw: string | undefined, fallback: number): number {

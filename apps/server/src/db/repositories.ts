@@ -219,6 +219,7 @@ export class ServerRepository {
       upToIso?: string;
       nowIso?: string;
       leaseTtlMs?: number;
+      sources?: SessionSource[];
     } = {},
   ): LeaseSegmentsResult {
     const nowIso = options.nowIso ?? new Date().toISOString();
@@ -228,6 +229,8 @@ export class ServerRepository {
       (Number.isNaN(nowMs) ? Date.now() : nowMs) + ttlMs,
     ).toISOString();
     const leaseToken = crypto.randomUUID();
+    const sourceFilter =
+      options.sources && options.sources.length > 0 ? options.sources : undefined;
 
     return this.db.transaction((tx) => {
       const claimConditions = [
@@ -247,6 +250,9 @@ export class ServerRepository {
       if (options.upToIso) {
         claimConditions.push(lte(rawSessionSegments.capturedAt, options.upToIso));
       }
+      if (sourceFilter) {
+        claimConditions.push(inArray(rawSessionSegments.source, sourceFilter));
+      }
 
       const candidates = tx
         .select()
@@ -256,17 +262,20 @@ export class ServerRepository {
         .all();
 
       if (candidates.length === 0) {
+        const activeConditions = [
+          eq(rawSessionSegments.userId, userId),
+          isNull(rawSessionSegments.distilledAt),
+          eq(rawSessionSegments.inboxStatus, 'leased'),
+          gt(rawSessionSegments.leasedUntil, nowIso),
+        ];
+        if (sourceFilter) {
+          activeConditions.push(inArray(rawSessionSegments.source, sourceFilter));
+        }
+
         const activeRows = tx
           .select({ id: rawSessionSegments.id })
           .from(rawSessionSegments)
-          .where(
-            and(
-              eq(rawSessionSegments.userId, userId),
-              isNull(rawSessionSegments.distilledAt),
-              eq(rawSessionSegments.inboxStatus, 'leased'),
-              gt(rawSessionSegments.leasedUntil, nowIso),
-            ),
-          )
+          .where(and(...activeConditions))
           .all();
 
         return {

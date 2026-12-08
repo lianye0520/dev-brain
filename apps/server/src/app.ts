@@ -24,6 +24,7 @@ import {
   IngestSegmentsRequestSchema,
   ManualIngestRequestSchema,
   NotifierConfigSchema,
+  SessionSourceSchema,
   SubmitReviewRequestSchema,
   UpdateDraftCardRequestSchema,
   type RevertResult,
@@ -46,6 +47,8 @@ import type { WikiStore } from './wiki/wiki-store.js';
 
 const GenerateBriefingBodySchema = z.object({
   date: DateStringSchema.optional(),
+  // 可选来源过滤，便于按 CLI 工具定向验证或重跑（如 ["trae", "workbuddy"]）
+  sources: z.array(SessionSourceSchema).min(1).optional(),
 });
 
 const TestNotifyBodySchema = z.object({
@@ -358,6 +361,7 @@ export function createApp(deps: AppDeps): Hono {
     const result = await orchestrator.generateDailyBriefing(
       userId,
       parsed.date,
+      { sources: parsed.sources },
     );
     return c.json(result);
   });

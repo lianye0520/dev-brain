@@ -124,13 +124,30 @@ export class VercelAiLlmGateway implements LlmGateway {
       params.role === 'fast' ? this.config.fastModel : this.config.smartModel;
     const model = this.resolveModel(modelId);
 
-    const result = await generateObject({
-      model,
-      system: params.system,
-      prompt: params.prompt,
-      schema: params.schema,
-      schemaName: params.schemaName,
-    });
+    let result;
+    try {
+      result = await generateObject({
+        model,
+        system: params.system,
+        prompt: params.prompt,
+        schema: params.schema,
+        schemaName: params.schemaName,
+      });
+    } catch (err) {
+      // 部分 OpenAI 兼容网关（如 DeepSeek 代理）在默认 tool-calling 模式下偶发未触发工具调用报错，
+      // 对 openai-compatible 退避改用 mode: 'json' 重试一次。
+      if (this.config.provider !== 'openai-compatible') {
+        throw err;
+      }
+      result = await generateObject({
+        model,
+        mode: 'json',
+        system: params.system,
+        prompt: params.prompt,
+        schema: params.schema,
+        schemaName: params.schemaName,
+      });
+    }
 
     return {
       object: result.object,

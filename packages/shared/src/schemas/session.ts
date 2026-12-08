@@ -1,12 +1,18 @@
 /**
  * 采集阶段领域契约（位于数据流最上游：工作电脑采集器 -> 个人服务端入库接口）。
- * 负责把不同 Coding Agent（Codex / Gemini）或网页手动投喂的内容，
+ * 负责把不同 Coding Agent（Codex / Gemini / Trae / WorkBuddy）或网页手动投喂的内容，
  * 统一归一化为「追加式会话增量段」，并携带本地第一层脱敏的统计元数据。
  */
 import { z } from 'zod';
 
 /** 会话或知识片段的采集来源 */
-export const SessionSourceSchema = z.enum(['codex', 'gemini', 'manual']);
+export const SessionSourceSchema = z.enum([
+  'codex',
+  'gemini',
+  'trae',
+  'workbuddy',
+  'manual',
+]);
 export type SessionSource = z.infer<typeof SessionSourceSchema>;
 
 /** 归一化后的对话消息角色 */

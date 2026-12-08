@@ -19,6 +19,7 @@ import type {
   CardRewriteRequest,
   CardRewriteResponse,
   DailyBriefing,
+  SessionSource,
   SubmitReviewRequest,
 } from '@devbrain/shared';
 import {
@@ -83,6 +84,7 @@ export class AgentOrchestrator {
   async generateDailyBriefing(
     userId: string,
     briefingDate?: string,
+    options: { sources?: SessionSource[] } = {},
   ): Promise<GenerateBriefingResult> {
     if (this.distillInFlight) {
       throw new ConflictError('A distillation run is already in progress');
@@ -99,6 +101,7 @@ export class AgentOrchestrator {
         upToIso: runStartedAt,
         nowIso: runStartedAt,
         leaseTtlMs: this.leaseTtlMs,
+        sources: options.sources,
       });
 
       if (leased.segments.length === 0) {
