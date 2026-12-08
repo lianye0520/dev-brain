@@ -15,6 +15,7 @@ import {
   Sparkle,
 } from '@phosphor-icons/react';
 import type {
+  AppSettings,
   DailyBriefing,
   DraftCard,
   KnowledgeCategoryConfig,
@@ -31,6 +32,7 @@ import {
 interface BriefingPageProps {
   client: DevBrainApiClient;
   categories: KnowledgeCategoryConfig[];
+  onSettingsUpdated?: (settings: AppSettings) => void;
   onNotify: (notice: ToastNotice) => void;
   onNavigateWiki: () => void;
 }
@@ -40,6 +42,7 @@ type StatusFilter = 'all' | DraftCard['reviewStatus'];
 export function BriefingPage({
   client,
   categories,
+  onSettingsUpdated,
   onNotify,
   onNavigateWiki,
 }: BriefingPageProps) {
@@ -384,8 +387,11 @@ export function BriefingPage({
                   key={card.id}
                   card={card}
                   categories={categories}
+                  client={client}
                   busy={busyCardId === card.id || submitting}
                   onUpdate={handleUpdateCard}
+                  onSettingsUpdated={onSettingsUpdated}
+                  onNotify={onNotify}
                 />
               ))}
             </div>

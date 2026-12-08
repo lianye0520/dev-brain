@@ -92,6 +92,36 @@ export const DEFAULT_KNOWLEDGE_CATEGORIES: KnowledgeCategoryConfig[] = [
   },
 ];
 
+/** 简报与词条的详略程度档位 */
+export const BriefingDetailLevelSchema = z.enum([
+  'concise',
+  'balanced',
+  'detailed',
+]);
+export type BriefingDetailLevel = z.infer<typeof BriefingDetailLevelSchema>;
+
+/** 简报表达口吻倾向 */
+export const BriefingToneSchema = z.enum(['pragmatic', 'resume', 'study']);
+export type BriefingTone = z.infer<typeof BriefingToneSchema>;
+
+/**
+ * 透明的简报写作偏好配置（保存在系统设置中，随时可查看与删改）。
+ * 蒸馏与 AI 调教改写时会把这些偏好注入 Prompt，但绝不允许覆盖脱敏与事实铁律。
+ */
+export const BriefingStyleConfigSchema = z.object({
+  detailLevel: BriefingDetailLevelSchema.default('balanced'),
+  tone: BriefingToneSchema.default('pragmatic'),
+  customRules: z.array(z.string().trim().min(1).max(200)).max(20).default([]),
+});
+export type BriefingStyleConfig = z.infer<typeof BriefingStyleConfigSchema>;
+
+/** 系统默认的简报写作偏好 */
+export const DEFAULT_BRIEFING_STYLE: BriefingStyleConfig = {
+  detailLevel: 'balanced',
+  tone: 'pragmatic',
+  customRules: [],
+};
+
 /** 服务端聚合配置对象 */
 export const AppSettingsSchema = z.object({
   schedule: ScheduleConfigSchema,
@@ -102,6 +132,11 @@ export const AppSettingsSchema = z.object({
     .min(1)
     .max(12)
     .default(() => DEFAULT_KNOWLEDGE_CATEGORIES.map((c) => ({ ...c }))),
+  briefingStyle: BriefingStyleConfigSchema.default(() => ({
+    detailLevel: DEFAULT_BRIEFING_STYLE.detailLevel,
+    tone: DEFAULT_BRIEFING_STYLE.tone,
+    customRules: [],
+  })),
   collectorStatus: CollectorStatusSchema.optional(),
 });
 export type AppSettings = z.infer<typeof AppSettingsSchema>;

@@ -12,9 +12,11 @@ import type {
   WikiSearchHit,
 } from '@devbrain/shared';
 import {
+  buildAbstractSystemPrompt,
   chunkSessionSegments,
   DistillationPipeline,
   InMemoryTraceRecorder,
+  rewriteCardAndProposeRules,
   WikiCompilerAgent,
   WikiCompilerBudgetError,
   WikiCompilerMaxStepsError,
@@ -850,6 +852,112 @@ describe('@devbrain/ai-core', () => {
       expect(compileRes.mutatedPaths).toEqual([
         'troubleshooting/redis-pool-leak.md',
       ]);
+    });
+
+    it('injects briefingStyle preferences without weakening redaction rules and validates proposals in card tuner', async () => {
+      const promptWithStyle = buildAbstractSystemPrompt(
+        [
+          {
+            slug: 'career',
+            name: '履历与架构',
+            description: '项目实战',
+            archived: false,
+          },
+        ],
+        {
+          detailLevel: 'concise',
+          tone: 'resume',
+          customRules: ['尽量突出量化指标', '结论前置'],
+        },
+      );
+
+      expect(promptWithStyle).toContain('【脱敏与抽象铁律');
+      expect(promptWithStyle).toContain('精简干货');
+      expect(promptWithStyle).toContain('履历亮点');
+      expect(promptWithStyle).toContain('尽量突出量化指标');
+      expect(promptWithStyle.indexOf('【脱敏与抽象铁律')).toBeLessThan(
+        promptWithStyle.indexOf('【用户简报写作偏好】'),
+      );
+
+      const tunerGateway = new MockLlmGateway({
+        onStructured: async () => ({
+          object: {
+            rewritten: {
+              category: 'career',
+              title: '订单支付幂等链路压测优化',
+              summary: '通过分布式锁与状态机消除并发重复扣款。',
+              contentMd: '- **背景**：高并发下单存在重入\n- **方案**：Redis + DB 唯一约束',
+              tags: ['idempotency', 'redis'],
+              redactionWarnings: [],
+            },
+            assistantNote: '已收敛为精简要点并补充规则提案。',
+            proposals: [
+              {
+                kind: 'set_detail_level',
+                detailLevel: 'concise',
+                reason: '以后希望默认更精简',
+              },
+              {
+                kind: 'add_custom_rule',
+                rule: '用列表替代长段落',
+                reason: '更方便手机扫读',
+              },
+              {
+                kind: 'update_category_description',
+                categorySlug: 'unknown-slug',
+                newDescription: '无效目录应该被自动过滤',
+                reason: '测试过滤',
+              },
+              {
+                kind: 'set_tone',
+                tone: 'pragmatic',
+                reason: '与当前默认一致应被去重过滤',
+              },
+            ],
+          },
+          usage: { inputTokens: 210, outputTokens: 95 },
+        }),
+      });
+
+      const baseCard = {
+        id: 'card-tuner-1',
+        category: 'career',
+        title: '支付幂等改造',
+        summary: '长篇摘要',
+        contentMd: '原始长正文',
+        tags: ['redis'],
+        userNote: null,
+        redactionWarnings: [],
+      };
+
+      const resWithProposals = await rewriteCardAndProposeRules({
+        card: baseCard,
+        instruction: '压成几条干货，以后也都精简一点',
+        gateway: tunerGateway,
+      });
+
+      expect(resWithProposals.cardId).toBe('card-tuner-1');
+      expect(resWithProposals.rewritten.title).toBe('订单支付幂等链路压测优化');
+      expect(resWithProposals.proposals).toEqual([
+        {
+          kind: 'set_detail_level',
+          detailLevel: 'concise',
+          reason: '以后希望默认更精简',
+        },
+        {
+          kind: 'add_custom_rule',
+          rule: '用列表替代长段落',
+          reason: '更方便手机扫读',
+        },
+      ]);
+
+      const resNoProposals = await rewriteCardAndProposeRules({
+        card: baseCard,
+        instruction: '只改当前卡片',
+        includeStyleProposals: false,
+        gateway: tunerGateway,
+      });
+      expect(resNoProposals.proposals).toEqual([]);
     });
   });
 });

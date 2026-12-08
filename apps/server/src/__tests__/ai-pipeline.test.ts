@@ -403,4 +403,152 @@ describe('Server AI Pipeline end-to-end', () => {
     expect(runs[0]?.status).toBe('failed');
     expect(runs[0]?.errorMessage).toContain('rate limit');
   });
+
+  it('passes briefingStyle into distillation and serves non-mutating card rewrite proposals with compiled guard', async () => {
+    const gateway = new ScriptedLlmGateway();
+    const abstractSystems: string[] = [];
+
+    gateway.onStructured = async (params) => {
+      if (params.schemaName === 'SessionChunkTriage') {
+        return {
+          object: {
+            hasValue: true,
+            valuableHighlights: [
+              {
+                topic: '数据库索引覆盖扫描优化',
+                categoryHint: 'knowledge',
+                keyPoints: ['避免回表', '联合索引最左前缀'],
+                evidenceSummary: '通过覆盖索引降低 70% IO',
+              },
+            ],
+            updatedRollingSummary: '索引优化梳理完成',
+          },
+        };
+      }
+
+      if (params.schemaName === 'DailyBriefingDrafts') {
+        abstractSystems.push(params.system);
+        return {
+          object: {
+            overview: '完成数据库索引优化归纳。',
+            cards: [
+              {
+                category: 'knowledge',
+                title: 'MySQL 覆盖索引与最左前缀实战',
+                summary: '合理设计联合索引以消除回表损耗。',
+                contentMd: '## 核心概念\n\n原始展开正文较长。',
+                tags: ['mysql', 'index'],
+                sourceSegmentIds: [],
+                redactionWarnings: [],
+              },
+            ],
+          },
+        };
+      }
+
+      return {
+        object: {
+          rewritten: {
+            category: 'knowledge',
+            title: 'MySQL 覆盖索引 3 条核心要点',
+            summary: '用联合索引覆盖查询字段以消除回表。',
+            contentMd: '- **原则**：常用过滤列前置\n- **收益**：消除回表随机 IO',
+            tags: ['mysql', 'index'],
+            redactionWarnings: [],
+          },
+          assistantNote: '已将正文压缩为 2 条干货并建议设为精简档位。',
+          proposals: [
+            {
+              kind: 'set_detail_level',
+              detailLevel: 'concise',
+              reason: '减少冗余描述',
+            },
+          ],
+        },
+        usage: { inputTokens: 150, outputTokens: 80 },
+      };
+    };
+
+    const { app, repo } = await setupPipelineHarness(gateway);
+
+    // 1. 先在设置中写入自定义写作偏好，再触发蒸馏，验证偏好确实透传给 Abstractor Prompt
+    const settingsRes = await app.request('/api/settings');
+    const currentSettings = await settingsRes.json();
+    await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ...currentSettings,
+        briefingStyle: {
+          detailLevel: 'detailed',
+          tone: 'study',
+          customRules: ['必须标明适用边界条件'],
+        },
+      }),
+    });
+
+    await app.request('/api/ingest/segments', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        segments: [
+          {
+            source: 'codex',
+            externalSessionId: 'sess-idx',
+            seq: 0,
+            contentHash: 'h-idx',
+            projectName: 'db-tuning',
+            capturedAt: new Date(Date.now() - 1000).toISOString(),
+            messages: [{ role: 'user', content: '覆盖索引优化' }],
+            redactionMeta: { totalHits: 0, ruleCounts: {} },
+          },
+        ],
+      }),
+    });
+
+    const genRes = await app.request('/api/briefings/generate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ date: '2026-12-08' }),
+    });
+    expect(genRes.status).toBe(200);
+    const genJson = await genRes.json();
+    const cardId = genJson.briefing.cards[0].id as string;
+    expect(abstractSystems[0]).toContain('必须标明适用边界条件');
+    expect(abstractSystems[0]).toContain('学习笔记');
+
+    // 2. 调用 POST /api/cards/:id/rewrite，校验返回重写预览与提案，同时原卡片和设置保持原封不动
+    const rewriteRes = await app.request(`/api/cards/${cardId}/rewrite`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ instruction: '太长了，压成干货' }),
+    });
+    expect(rewriteRes.status).toBe(200);
+    const rewriteJson = await rewriteRes.json();
+    expect(rewriteJson.rewritten.title).toBe('MySQL 覆盖索引 3 条核心要点');
+    expect(rewriteJson.proposals).toHaveLength(1);
+
+    expect(repo.getDraftCardById('local', cardId)?.title).toBe(
+      'MySQL 覆盖索引与最左前缀实战',
+    );
+    expect(repo.getSettings('local').briefingStyle.detailLevel).toBe(
+      'detailed',
+    );
+
+    // 3. 拦截不存在卡片 (404) 与已编译入库卡片 (409)
+    const missingRes = await app.request('/api/cards/not-exists/rewrite', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ instruction: '重写一下' }),
+    });
+    expect(missingRes.status).toBe(404);
+
+    repo.updateDraftCardStatus('local', cardId, 'compiled');
+    const compiledRes = await app.request(`/api/cards/${cardId}/rewrite`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ instruction: '尝试修改已入库卡片' }),
+    });
+    expect(compiledRes.status).toBe(409);
+  });
 });

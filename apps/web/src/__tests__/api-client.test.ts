@@ -127,4 +127,55 @@ describe('DevBrainApiClient', () => {
     );
     expect(seenUrls[1]).toBe('/api/runs?runType=wiki_compile&limit=15');
   });
+
+  it('calls POST /api/cards/:id/rewrite and returns preview and proposals', async () => {
+    let capturedMethod = '';
+    let capturedBody = '';
+    const mockFetch: typeof fetch = async (input, init) => {
+      expect(String(input)).toBe('/api/cards/card-42/rewrite');
+      capturedMethod = init?.method ?? 'GET';
+      capturedBody = String(init?.body ?? '');
+      return new Response(
+        JSON.stringify({
+          cardId: 'card-42',
+          rewritten: {
+            category: 'career',
+            title: '精简重写标题',
+            summary: '一句话结论',
+            contentMd: '- 要点 1',
+            tags: ['perf'],
+            redactionWarnings: [],
+          },
+          assistantNote: '已精简正文',
+          proposals: [
+            {
+              kind: 'set_detail_level',
+              detailLevel: 'concise',
+              reason: '减少冗余',
+            },
+          ],
+          usage: { inputTokens: 120, outputTokens: 60 },
+        }),
+        { status: 200 },
+      );
+    };
+
+    const client = new DevBrainApiClient(
+      () => ({ serverUrl: '', accessToken: '' }),
+      { fetcher: mockFetch },
+    );
+
+    const res = await client.rewriteCard('card-42', {
+      instruction: '压成要点',
+      includeStyleProposals: true,
+    });
+
+    expect(capturedMethod).toBe('POST');
+    expect(JSON.parse(capturedBody)).toEqual({
+      instruction: '压成要点',
+      includeStyleProposals: true,
+    });
+    expect(res.rewritten.title).toBe('精简重写标题');
+    expect(res.proposals).toHaveLength(1);
+  });
 });

@@ -18,6 +18,7 @@ import {
   AgentRunTypeSchema,
   AppSettingsSchema,
   CardCategorySchema,
+  CardRewriteRequestSchema,
   CollectorHeartbeatSchema,
   DateStringSchema,
   IngestSegmentsRequestSchema,
@@ -408,6 +409,17 @@ export function createApp(deps: AppDeps): Hono {
       card.briefingId,
     );
     return c.json({ card, briefing });
+  });
+
+  /**
+   * 按用户临时指令重写单张卡片，并可选生成透明的风格/目录规则变更提案（Proposal 预览，不直接落库）。
+   */
+  app.post('/api/cards/:id/rewrite', webAuth, async (c) => {
+    const cardId = c.req.param('id');
+    const body = await c.req.json();
+    const parsed = CardRewriteRequestSchema.parse(body);
+    const result = await orchestrator.rewriteDraftCard(userId, cardId, parsed);
+    return c.json(result);
   });
 
   /**

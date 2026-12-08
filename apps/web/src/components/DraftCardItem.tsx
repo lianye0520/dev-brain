@@ -12,23 +12,31 @@ import {
   CaretUp,
   Check,
   NotePencil,
+  Sparkle,
   Trash,
   Warning,
 } from '@phosphor-icons/react';
 import type {
+  AppSettings,
   CardCategory,
   DraftCard,
   KnowledgeCategoryConfig,
   UpdateDraftCardRequest,
 } from '@devbrain/shared';
+import type { DevBrainApiClient } from '../lib/api-client.js';
 import { getActiveCategories, getCategoryMeta } from '../lib/categories.js';
+import type { ToastNotice } from './AppShell.js';
+import { CardTunerPanel } from './CardTunerPanel.js';
 import { MarkdownView } from './MarkdownView.js';
 
 interface DraftCardItemProps {
   card: DraftCard;
   categories: KnowledgeCategoryConfig[];
+  client: DevBrainApiClient;
   busy?: boolean;
   onUpdate: (cardId: string, patch: UpdateDraftCardRequest) => Promise<void>;
+  onSettingsUpdated?: (settings: AppSettings) => void;
+  onNotify: (notice: ToastNotice) => void;
 }
 
 const STATUS_BADGE: Record<
@@ -53,14 +61,21 @@ const STATUS_BADGE: Record<
   },
 };
 
+type CardPanelMode = 'none' | 'view' | 'edit' | 'tune';
+
 export function DraftCardItem({
   card,
   categories,
+  client,
   busy = false,
   onUpdate,
+  onSettingsUpdated,
+  onNotify,
 }: DraftCardItemProps) {
-  const [expanded, setExpanded] = useState(false);
-  const [editing, setEditing] = useState(false);
+  const [panelMode, setPanelMode] = useState<CardPanelMode>('none');
+  const expanded = panelMode !== 'none';
+  const editing = panelMode === 'edit';
+  const tuning = panelMode === 'tune';
 
   const [title, setTitle] = useState(card.title);
   const [category, setCategory] = useState<CardCategory>(card.category);
@@ -101,7 +116,7 @@ export function DraftCardItem({
       tags: parsedTags,
       userNote: userNote.trim() ? userNote.trim() : null,
     });
-    setEditing(false);
+    setPanelMode('view');
   }
 
   return (
@@ -137,7 +152,7 @@ export function DraftCardItem({
 
         <button
           type="button"
-          onClick={() => setExpanded((v) => !v)}
+          onClick={() => setPanelMode((prev) => (prev === 'none' ? 'view' : 'none'))}
           className="inline-flex items-center gap-1 text-xs font-medium text-zinc-500 hover:text-zinc-950 transition cursor-pointer"
         >
           {expanded ? '收起详情' : '展开详情'}
@@ -232,18 +247,39 @@ export function DraftCardItem({
         </div>
 
         {!isCompiled ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => {
-              setExpanded(true);
-              setEditing((v) => !v);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 transition cursor-pointer"
-          >
-            <NotePencil size={15} />
-            {editing ? '取消编辑' : '编辑 / 加备注'}
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                setPanelMode((prev) => (prev === 'tune' ? 'none' : 'tune'))
+              }
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                tuning
+                  ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200/90'
+                  : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950'
+              }`}
+            >
+              <Sparkle size={15} weight={tuning ? 'fill' : 'regular'} className="text-emerald-700" />
+              {tuning ? '收起调教' : 'AI 调教'}
+            </button>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                setPanelMode((prev) => (prev === 'edit' ? 'none' : 'edit'))
+              }
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                editing
+                  ? 'bg-zinc-100 text-zinc-950'
+                  : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950'
+              }`}
+            >
+              <NotePencil size={15} />
+              {editing ? '取消编辑' : '编辑 / 加备注'}
+            </button>
+          </div>
         ) : (
           <span className="text-xs text-zinc-400">
             已写入 Wiki（如需修改请到 Wiki 提交历史回滚）
@@ -344,7 +380,7 @@ export function DraftCardItem({
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setEditing(false)}
+                  onClick={() => setPanelMode('none')}
                   className="px-3.5 py-2 rounded-lg border border-zinc-200/90 bg-white text-xs font-medium text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 cursor-pointer transition"
                 >
                   取消
@@ -359,6 +395,17 @@ export function DraftCardItem({
                 </button>
               </div>
             </div>
+          ) : tuning ? (
+            <CardTunerPanel
+              card={card}
+              categories={categories}
+              client={client}
+              busy={busy}
+              onApplyRewrite={(patch) => onUpdate(card.id, patch)}
+              onSettingsUpdated={onSettingsUpdated}
+              onNotify={onNotify}
+              onClose={() => setPanelMode('none')}
+            />
           ) : (
             <MarkdownView content={card.contentMd} />
           )}

@@ -10,6 +10,8 @@ import type {
   AgentRunType,
   AppSettings,
   CardCategory,
+  CardRewriteRequest,
+  CardRewriteResponse,
   DailyBriefing,
   DraftCard,
   ManualIngestRequest,
@@ -140,6 +142,17 @@ export class DevBrainApiClient {
       {
         method: 'PATCH',
         body: JSON.stringify(patch),
+      },
+    );
+  }
+
+  /** 按用户指令生成单卡重写预览与可选长期风格提案（不直接修改数据库） */
+  rewriteCard(cardId: string, req: CardRewriteRequest) {
+    return this.request<CardRewriteResponse>(
+      `/api/cards/${encodeURIComponent(cardId)}/rewrite`,
+      {
+        method: 'POST',
+        body: JSON.stringify(req),
       },
     );
   }

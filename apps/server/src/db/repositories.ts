@@ -497,7 +497,7 @@ export class ServerRepository {
     });
   }
 
-  /** 更新并持久化系统配置（保存 schedule/notifier/gitRemote/categories，collectorStatus 为只读心跳聚合） */
+  /** 更新并持久化系统配置（保存 schedule/notifier/gitRemote/categories/briefingStyle，collectorStatus 为只读心跳聚合） */
   updateSettings(userId: string, next: AppSettings): AppSettings {
     const validated = AppSettingsSchema.parse(next);
     const persistable = {
@@ -505,6 +505,7 @@ export class ServerRepository {
       notifier: validated.notifier,
       gitRemote: validated.gitRemote,
       categories: validated.categories,
+      briefingStyle: validated.briefingStyle,
     };
     const now = new Date().toISOString();
 

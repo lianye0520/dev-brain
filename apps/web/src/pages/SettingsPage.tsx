@@ -8,10 +8,14 @@ import {
   Archive,
   FolderPlus,
   PencilSimple,
+  Plus,
   Trash,
+  X,
 } from '@phosphor-icons/react';
 import type {
   AppSettings,
+  BriefingDetailLevel,
+  BriefingTone,
   KnowledgeCategoryConfig,
   NotifierType,
 } from '@devbrain/shared';
@@ -35,6 +39,24 @@ interface SettingsPageProps {
   onSettingsUpdated?: (settings: AppSettings) => void;
   onNotify: (notice: ToastNotice) => void;
 }
+
+const DETAIL_LEVEL_OPTIONS: Array<{
+  value: BriefingDetailLevel;
+  label: string;
+}> = [
+  { value: 'concise', label: '精简' },
+  { value: 'balanced', label: '均衡' },
+  { value: 'detailed', label: '详尽' },
+];
+
+const TONE_OPTIONS: Array<{
+  value: BriefingTone;
+  label: string;
+}> = [
+  { value: 'pragmatic', label: '务实工程' },
+  { value: 'resume', label: '履历亮点' },
+  { value: 'study', label: '学习笔记' },
+];
 
 const INPUT_CLASS =
   'w-full rounded-lg border border-zinc-200/90 bg-white px-3 py-2 text-sm text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 focus:outline-none';
@@ -63,6 +85,7 @@ export function SettingsPage({
   const [confirmDeleteSlug, setConfirmDeleteSlug] = useState<string | null>(
     null,
   );
+  const [newRuleInput, setNewRuleInput] = useState('');
 
   // 浏览器本地服务端连接配置
   const [serverUrl, setServerUrl] = useState(connection.serverUrl);
@@ -222,6 +245,41 @@ export function SettingsPage({
     }
   }
 
+  function handleAddCustomRule() {
+    if (!settings) return;
+    const trimmed = newRuleInput.trim();
+    if (!trimmed) return;
+    if (settings.briefingStyle.customRules.length >= 20) {
+      onNotify({ type: 'error', message: '自定义写作规则最多保留 20 条。' });
+      return;
+    }
+    if (settings.briefingStyle.customRules.includes(trimmed)) {
+      setNewRuleInput('');
+      return;
+    }
+    setSettings({
+      ...settings,
+      briefingStyle: {
+        ...settings.briefingStyle,
+        customRules: [...settings.briefingStyle.customRules, trimmed],
+      },
+    });
+    setNewRuleInput('');
+  }
+
+  function handleRemoveCustomRule(ruleToRemove: string) {
+    if (!settings) return;
+    setSettings({
+      ...settings,
+      briefingStyle: {
+        ...settings.briefingStyle,
+        customRules: settings.briefingStyle.customRules.filter(
+          (r) => r !== ruleToRemove,
+        ),
+      },
+    });
+  }
+
   function handleSaveConnection(e: FormEvent) {
     e.preventDefault();
     const saved = saveConnectionConfig({ serverUrl, accessToken });
@@ -360,8 +418,138 @@ export function SettingsPage({
             </div>
           </section>
 
-          {/* 2. 定时任务、消息推送与 Git 远端备份（去盒化分节） */}
+          {/* 2. 简报写作偏好、定时任务、消息推送与 Git 远端备份（去盒化分节） */}
           <form onSubmit={handleSaveSettings} className="space-y-8">
+            <div className="border-t border-zinc-200/80 pt-7 space-y-4">
+              <h2 className="text-sm font-semibold tracking-tight text-zinc-950">
+                简报写作偏好
+              </h2>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-zinc-700">
+                    详略程度
+                  </label>
+                  <div className="inline-flex bg-zinc-100/85 rounded-lg p-1">
+                    {DETAIL_LEVEL_OPTIONS.map((opt) => {
+                      const active =
+                        settings.briefingStyle.detailLevel === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() =>
+                            setSettings({
+                              ...settings,
+                              briefingStyle: {
+                                ...settings.briefingStyle,
+                                detailLevel: opt.value,
+                              },
+                            })
+                          }
+                          className={`px-3 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
+                            active
+                              ? 'bg-white text-zinc-950 shadow-xs ring-1 ring-zinc-950/6'
+                              : 'text-zinc-600 hover:text-zinc-950'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-zinc-700">
+                    表达口吻
+                  </label>
+                  <div className="inline-flex bg-zinc-100/85 rounded-lg p-1">
+                    {TONE_OPTIONS.map((opt) => {
+                      const active = settings.briefingStyle.tone === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() =>
+                            setSettings({
+                              ...settings,
+                              briefingStyle: {
+                                ...settings.briefingStyle,
+                                tone: opt.value,
+                              },
+                            })
+                          }
+                          className={`px-3 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
+                            active
+                              ? 'bg-white text-zinc-950 shadow-xs ring-1 ring-zinc-950/6'
+                              : 'text-zinc-600 hover:text-zinc-950'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label
+                  htmlFor="settings-new-style-rule"
+                  className="block text-xs font-medium text-zinc-700"
+                >
+                  自定义写作规则
+                </label>
+
+                {settings.briefingStyle.customRules.length > 0 && (
+                  <ul className="divide-y divide-zinc-100 rounded-xl border border-zinc-200/80 bg-white overflow-hidden">
+                    {settings.briefingStyle.customRules.map((rule) => (
+                      <li
+                        key={rule}
+                        className="px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-zinc-800"
+                      >
+                        <span className="break-words">{rule}</span>
+                        <button
+                          type="button"
+                          aria-label={`删除规则 ${rule}`}
+                          onClick={() => handleRemoveCustomRule(rule)}
+                          className="p-1 rounded-md text-zinc-400 hover:text-rose-600 hover:bg-rose-50 transition shrink-0 cursor-pointer"
+                        >
+                          <X size={14} />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <input
+                    id="settings-new-style-rule"
+                    type="text"
+                    value={newRuleInput}
+                    onChange={(e) => setNewRuleInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddCustomRule();
+                      }
+                    }}
+                    placeholder="例如：优先用要点列表，每条不超过两行"
+                    className={INPUT_CLASS}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCustomRule}
+                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-200/90 bg-white px-3 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950 shrink-0 transition cursor-pointer"
+                  >
+                    <Plus size={14} />
+                    添加规则
+                  </button>
+                </div>
+              </div>
+            </div>
+
             <div className="border-t border-zinc-200/80 pt-7 space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold tracking-tight text-zinc-950">

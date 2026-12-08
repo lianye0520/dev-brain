@@ -552,4 +552,43 @@ describe('Server configuration & API integration', () => {
     expect(moveArchivedRes.status).toBe(400);
     expect(card.category).toBe('troubleshooting');
   });
+
+  it('persists briefingStyle in GET/PUT /api/settings', async () => {
+    const { app } = await setupHarness();
+
+    const initialRes = await app.request('/api/settings');
+    expect(initialRes.status).toBe(200);
+    const initialJson = await initialRes.json();
+    expect(initialJson.briefingStyle).toEqual({
+      detailLevel: 'balanced',
+      tone: 'pragmatic',
+      customRules: [],
+    });
+
+    const updateRes = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ...initialJson,
+        briefingStyle: {
+          detailLevel: 'concise',
+          tone: 'resume',
+          customRules: ['先给结论后给原因', '最多三个要点'],
+        },
+      }),
+    });
+    expect(updateRes.status).toBe(200);
+    const updatedJson = await updateRes.json();
+    expect(updatedJson.briefingStyle).toEqual({
+      detailLevel: 'concise',
+      tone: 'resume',
+      customRules: ['先给结论后给原因', '最多三个要点'],
+    });
+
+    const reloadRes = await app.request('/api/settings');
+    expect(reloadRes.status).toBe(200);
+    expect((await reloadRes.json()).briefingStyle).toEqual(
+      updatedJson.briefingStyle,
+    );
+  });
 });

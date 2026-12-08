@@ -9,5 +9,6 @@ export * from './distill/chunker.js';
 export * from './distill/triage.js';
 export * from './distill/abstractor.js';
 export * from './distill/pipeline.js';
+export * from './distill/card-tuner.js';
 export * from './wiki-compiler/tools.js';
 export * from './wiki-compiler/compiler-agent.js';

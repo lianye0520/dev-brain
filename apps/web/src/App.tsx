@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_KNOWLEDGE_CATEGORIES,
+  type AppSettings,
   type CollectorStatus,
   type KnowledgeCategoryConfig,
 } from '@devbrain/shared';
@@ -77,6 +78,13 @@ export function App() {
     void refreshAppSettings();
   }, [refreshAppSettings, connection]);
 
+  const handleSettingsUpdated = useCallback((updated: AppSettings) => {
+    setCategories(updated.categories);
+    if (updated.collectorStatus !== undefined) {
+      setCollectorStatus(updated.collectorStatus);
+    }
+  }, []);
+
   if (authRequired) {
     return (
       <AuthGate
@@ -104,6 +112,7 @@ export function App() {
         <BriefingPage
           client={client}
           categories={categories}
+          onSettingsUpdated={handleSettingsUpdated}
           onNotify={notify}
           onNavigateWiki={() => setActiveTab('wiki')}
         />
@@ -127,12 +136,7 @@ export function App() {
             setConnection(next);
             connectionRef.current = next;
           }}
-          onSettingsUpdated={(updated) => {
-            setCategories(updated.categories);
-            if (updated.collectorStatus !== undefined) {
-              setCollectorStatus(updated.collectorStatus);
-            }
-          }}
+          onSettingsUpdated={handleSettingsUpdated}
           onNotify={notify}
         />
       )}

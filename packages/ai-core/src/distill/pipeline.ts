@@ -5,6 +5,7 @@
  */
 import {
   DEFAULT_KNOWLEDGE_CATEGORIES,
+  type BriefingStyleConfig,
   type KnowledgeCategoryConfig,
   type SessionSource,
   type SourceRef,
@@ -55,6 +56,7 @@ export class DistillationPipeline {
     segments: DistillSegmentInput[];
     existingSummaries?: Map<string, string>;
     categories?: KnowledgeCategoryConfig[];
+    briefingStyle?: BriefingStyleConfig;
     trace: TraceRecorder;
   }): Promise<DistillationRunResult> {
     const { briefingDate, segments, trace } = params;
@@ -185,6 +187,7 @@ export class DistillationPipeline {
       highlights,
       segmentLookup,
       categories: configuredCategories,
+      briefingStyle: params.briefingStyle,
       gateway: this.gateway,
       trace,
     });

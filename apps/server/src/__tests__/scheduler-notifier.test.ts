@@ -11,7 +11,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { z } from 'zod';
-import { DEFAULT_KNOWLEDGE_CATEGORIES } from '@devbrain/shared';
+import {
+  DEFAULT_BRIEFING_STYLE,
+  DEFAULT_KNOWLEDGE_CATEGORIES,
+} from '@devbrain/shared';
 import type {
   GenerateStructuredParams,
   GenerateToolTurnParams,
@@ -350,6 +353,7 @@ describe('DevBrainScheduler & Settings API', () => {
         autoPush: false,
       },
       categories: DEFAULT_KNOWLEDGE_CATEGORIES,
+      briefingStyle: DEFAULT_BRIEFING_STYLE,
     });
 
     // 没有简报时应跳过

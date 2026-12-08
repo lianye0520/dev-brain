@@ -8,6 +8,7 @@
  */
 import {
   DistillationPipeline,
+  rewriteCardAndProposeRules,
   WikiCompilerAgent,
   type LlmGateway,
   type TraceRecorder,
@@ -15,6 +16,8 @@ import {
 } from '@devbrain/ai-core';
 import type {
   AgentRun,
+  CardRewriteRequest,
+  CardRewriteResponse,
   DailyBriefing,
   SubmitReviewRequest,
 } from '@devbrain/shared';
@@ -130,6 +133,7 @@ export class AgentOrchestrator {
           segments: distillInput,
           existingSummaries,
           categories: settings.categories,
+          briefingStyle: settings.briefingStyle,
           trace,
         });
 
@@ -347,6 +351,36 @@ export class AgentOrchestrator {
     } finally {
       this.compileInFlight = false;
     }
+  }
+
+  /**
+   * 卡片指令重写与风格规则提案预览（Proposal 模式）：
+   * 绝不直接覆盖原卡片或修改系统配置，只返回重写预览与待确认的提案，由用户在前端决定是否应用/采纳。
+   */
+  async rewriteDraftCard(
+    userId: string,
+    cardId: string,
+    request: CardRewriteRequest,
+  ): Promise<CardRewriteResponse> {
+    const card = this.repo.getDraftCardById(userId, cardId);
+    if (!card) {
+      throw new NotFoundError(`Draft card not found: ${cardId}`);
+    }
+    if (card.reviewStatus === 'compiled') {
+      throw new ConflictError(
+        'Cannot rewrite a card that has already been compiled into the Wiki; revert the commit first.',
+      );
+    }
+
+    const settings = this.repo.getSettings(userId);
+    return rewriteCardAndProposeRules({
+      card,
+      instruction: request.instruction,
+      categories: settings.categories,
+      briefingStyle: settings.briefingStyle,
+      includeStyleProposals: request.includeStyleProposals,
+      gateway: this.llmGateway,
+    });
   }
 
   /** 创建把步骤实时落库到 agent_run_steps 的追踪记录器 */

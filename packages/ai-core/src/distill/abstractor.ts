@@ -7,7 +7,9 @@
 import { z } from 'zod';
 import {
   CardCategorySchema,
+  DEFAULT_BRIEFING_STYLE,
   DEFAULT_KNOWLEDGE_CATEGORIES,
+  type BriefingStyleConfig,
   type CardCategory,
   type KnowledgeCategoryConfig,
   type SourceRef,
@@ -121,11 +123,51 @@ export function createAbstractResultSchema(allowedSlugs: string[]) {
   });
 }
 
+const DETAIL_LEVEL_GUIDE: Record<
+  BriefingStyleConfig['detailLevel'],
+  string
+> = {
+  concise: '精简干货：去除寒暄与铺垫，多用短要点，每张卡控制在核心结论与关键步骤内。',
+  balanced: '均衡适中：兼顾背景交代、关键取舍与落地结论，适合手机 15 秒扫读与电脑复盘。',
+  detailed: '详尽深入：保留完整排障脉络、关键参数权衡、边界条件与注意事项。',
+};
+
+const TONE_GUIDE: Record<BriefingStyleConfig['tone'], string> = {
+  pragmatic: '务实工程：克制直接，聚焦真实技术问题、取舍依据与可复用工程结论。',
+  resume: '履历亮点：突出难题定位、量化效果（如延迟、稳定性、开发效率）与可沉淀为简历/述职的表达视角。',
+  study: '学习笔记：条理清晰地拆解概念原理、易错坑点与适用场景，方便长期翻查复习。',
+};
+
 /**
- * 基于用户自定义知识大目录与结构模板动态构建抽象阶段系统提示词。
+ * 将用户的透明写作偏好格式化为结构化提示词片段。
+ * 工程护栏：所有偏好仅控制表述风格与详略度，绝不可弱化前置脱敏与抽象铁律。
+ */
+export function formatBriefingStylePrompt(style?: BriefingStyleConfig): string {
+  const effective = style ?? DEFAULT_BRIEFING_STYLE;
+  const lines = [
+    `- 详略档位（${effective.detailLevel}）：${DETAIL_LEVEL_GUIDE[effective.detailLevel]}`,
+    `- 表达口吻（${effective.tone}）：${TONE_GUIDE[effective.tone]}`,
+  ];
+
+  const cleanRules = effective.customRules
+    .map((r) => r.trim())
+    .filter(Boolean);
+  if (cleanRules.length > 0) {
+    lines.push('- 用户额外写作规则（在严守脱敏铁律前提下执行）：');
+    for (const rule of cleanRules) {
+      lines.push(`  * ${rule}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+/**
+ * 基于用户自定义知识大目录、结构模板与简报写作偏好动态构建抽象阶段系统提示词。
  */
 export function buildAbstractSystemPrompt(
   categories: KnowledgeCategoryConfig[],
+  briefingStyle?: BriefingStyleConfig,
 ): string {
   const active = resolveActiveCategories(categories);
   const categorySpecs = active
@@ -139,10 +181,12 @@ export function buildAbstractSystemPrompt(
     })
     .join('\n\n');
 
+  const styleGuide = formatBriefingStylePrompt(briefingStyle);
+
   return `你是 DevBrain 的个人工程资产提炼专家。
 请将以下经过初步降噪的技术亮点合并去重，提炼为结构化、安全、可长期复用或写入简历的草稿卡片。
 
-【脱敏与抽象铁律（必须严格遵守）】
+【脱敏与抽象铁律（最高优先级，必须严格遵守）】
 1. 绝不允许输出任何具体业务源码片段、内部数据库表名/字段名、内网域名或公司内部项目代号；必须抽象成通用的技术模块名与工程场景（例如用“订单履约模块”“核心状态表”替代真实名字）。
 2. 如发现输入中仍疑似残留公司内部代号、客户名或敏感标识，除了在正文中替换抽象外，务必把可疑词条填入该卡片的 redactionWarnings 数组提醒用户人工复核。
 
@@ -150,6 +194,9 @@ export function buildAbstractSystemPrompt(
 请严格从以下活跃大目录中选择最匹配的 category，并按照对应目录下的推荐结构组织 contentMd：
 
 ${categorySpecs}
+
+【用户简报写作偏好】
+${styleGuide}
 
 【其他要求】
 - summary 用 1~2 句话讲清核心结论，适合手机端快速扫读；
@@ -166,6 +213,7 @@ export async function runAbstractor(params: {
   highlights: HighlightWithProvenance[];
   segmentLookup: Map<string, SourceRef>;
   categories?: KnowledgeCategoryConfig[];
+  briefingStyle?: BriefingStyleConfig;
   gateway: LlmGateway;
   trace: TraceRecorder;
 }): Promise<{
@@ -174,7 +222,14 @@ export async function runAbstractor(params: {
   usage: TokenUsage;
   modelId: string;
 }> {
-  const { briefingDate, highlights, segmentLookup, gateway, trace } = params;
+  const {
+    briefingDate,
+    highlights,
+    segmentLookup,
+    briefingStyle,
+    gateway,
+    trace,
+  } = params;
   const activeCategories = resolveActiveCategories(params.categories);
   const allowedSlugs = activeCategories.map((c) => c.slug);
   const startedAt = Date.now();
@@ -200,7 +255,7 @@ export async function runAbstractor(params: {
   try {
     const { object, usage, modelId } = await gateway.generateStructured({
       role: 'smart',
-      system: buildAbstractSystemPrompt(activeCategories),
+      system: buildAbstractSystemPrompt(activeCategories, briefingStyle),
       prompt,
       schema: createAbstractResultSchema(allowedSlugs),
       schemaName: 'DailyBriefingDrafts',

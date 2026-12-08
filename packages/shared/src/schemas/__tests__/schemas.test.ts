@@ -6,8 +6,12 @@ import { describe, expect, it } from 'vitest';
 import {
   AgentRunSchema,
   AppSettingsSchema,
+  applyStyleTuningProposals,
+  BriefingStyleConfigSchema,
   CardCategorySchema,
+  CardRewriteRequestSchema,
   createWikiPathSchema,
+  DEFAULT_BRIEFING_STYLE,
   DEFAULT_KNOWLEDGE_CATEGORIES,
   DailyBriefingSchema,
   ManualIngestRequestSchema,
@@ -249,6 +253,86 @@ describe('@devbrain/shared schemas', () => {
         autoPush: false,
       });
       expect(settings.categories).toEqual(DEFAULT_KNOWLEDGE_CATEGORIES);
+      expect(settings.briefingStyle).toEqual(DEFAULT_BRIEFING_STYLE);
+    });
+  });
+
+  describe('BriefingStyle & StyleTuningProposal', () => {
+    it('populates defaults and applies all proposal kinds idempotently while ignoring unknown categories', () => {
+      const style = BriefingStyleConfigSchema.parse({});
+      expect(style).toEqual(DEFAULT_BRIEFING_STYLE);
+
+      const req = CardRewriteRequestSchema.parse({
+        instruction: '压成 3 条要点',
+      });
+      expect(req.includeStyleProposals).toBe(true);
+
+      const baseSettings = AppSettingsSchema.parse({
+        schedule: {},
+        notifier: {},
+        gitRemote: {},
+        briefingStyle: {
+          detailLevel: 'balanced',
+          tone: 'pragmatic',
+          customRules: ['保留关键数字指标'],
+        },
+      });
+
+      const merged = applyStyleTuningProposals(baseSettings, [
+        {
+          kind: 'set_detail_level',
+          detailLevel: 'concise',
+          reason: '用户嫌长',
+        },
+        {
+          kind: 'set_tone',
+          tone: 'resume',
+          reason: '偏简历视角',
+        },
+        {
+          kind: 'add_custom_rule',
+          rule: '保留关键数字指标',
+          reason: '重复规则应去重',
+        },
+        {
+          kind: 'add_custom_rule',
+          rule: '每条要点不超过两行',
+          reason: '新规则',
+        },
+        {
+          kind: 'update_category_description',
+          categorySlug: 'career',
+          newDescription: '重点沉淀量化工程成果与架构权衡',
+          reason: '强化履历边界',
+        },
+        {
+          kind: 'update_category_template',
+          categorySlug: 'knowledge',
+          newTemplateHint: '## 核心原理\n\n## 避坑指南',
+          reason: '简化模板',
+        },
+        {
+          kind: 'update_category_description',
+          categorySlug: 'non-existent',
+          newDescription: '不应生效的未知目录',
+          reason: '测试安全过滤',
+        },
+      ]);
+
+      expect(merged.briefingStyle).toEqual({
+        detailLevel: 'concise',
+        tone: 'resume',
+        customRules: ['保留关键数字指标', '每条要点不超过两行'],
+      });
+      expect(
+        merged.categories.find((c) => c.slug === 'career')?.description,
+      ).toBe('重点沉淀量化工程成果与架构权衡');
+      expect(
+        merged.categories.find((c) => c.slug === 'knowledge')?.templateHint,
+      ).toBe('## 核心原理\n\n## 避坑指南');
+      expect(
+        merged.categories.some((c) => c.slug === 'non-existent'),
+      ).toBe(false);
     });
   });
 });
