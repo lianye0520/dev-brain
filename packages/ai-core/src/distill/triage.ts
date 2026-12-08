@@ -84,15 +84,22 @@ export function createTriageResultSchema(allowedSlugs: string[]) {
 }
 
 /**
- * 基于用户自定义「目录即提示词（Directory-as-Prompt）」动态生成降噪系统提示词。
+ * 基于用户自定义「目录即提示词（Directory-as-Prompt）」与语义排除主题列表动态生成降噪系统提示词。
  */
 export function buildTriageSystemPrompt(
   categories: KnowledgeCategoryConfig[],
+  excludedTopics: string[] = [],
 ): string {
   const active = resolveActiveCategories(categories);
   const categoryGuide = active
     .map((cat) => `- \`${cat.slug}\`（${cat.name}）：${cat.description}`)
     .join('\n');
+
+  const cleanExcluded = excludedTopics.map((t) => t.trim()).filter(Boolean);
+  const exclusionSection =
+    cleanExcluded.length > 0
+      ? `\n【用户明确排除的主题（最高优先级，命中即跳过）】\n以下主题是用户明确要求不要蒸馏进日常简报与知识库的内容（即使技术质量很高也不得提取）：\n${cleanExcluded.map((topic) => `- ${topic}`).join('\n')}\n规则：\n- 若整段对话主要属于上述任一排除主题，必须直接判定 hasValue = false，valuableHighlights = []，并在 discardReason 中写明「命中排除主题：<对应主题>」；\n- 若同一长会话中混有排除主题与无关的常规工程讨论，只提取与排除主题无关的常规工程亮点，严禁提取任何属于排除主题的内容。\n`
+      : '';
 
   return `你是 DevBrain 的研发信息降噪助手。
 你的任务是阅读一段编码 Agent 会话或技术学习记录，判断其中是否包含值得长期沉淀的内容，并过滤噪音。
@@ -100,7 +107,7 @@ export function buildTriageSystemPrompt(
 【应丢弃的噪音（hasValue = false）】
 - 寒暄、确认收到、简单的命令/语法查询（如“ls 怎么按时间排序”）
 - 尚未收敛、没有得出有效结论的纯报错贴图或盲目试错过程
-
+${exclusionSection}
 【应保留的高价值内容与推荐大目录（hasValue = true）】
 请根据以下用户定义的大目录职责说明，为每条亮点选择最匹配的 categoryHint（只能从列出的英文 slug 中选取）：
 ${categoryGuide}
@@ -116,10 +123,11 @@ export async function runChunkTriage(params: {
   chunk: SessionChunk;
   priorRollingSummary?: string;
   categories?: KnowledgeCategoryConfig[];
+  excludedTopics?: string[];
   gateway: LlmGateway;
   trace: TraceRecorder;
 }): Promise<{ result: TriageResult; usage: TokenUsage; modelId: string }> {
-  const { chunk, priorRollingSummary, gateway, trace } = params;
+  const { chunk, priorRollingSummary, excludedTopics, gateway, trace } = params;
   const activeCategories = resolveActiveCategories(params.categories);
   const allowedSlugs = activeCategories.map((c) => c.slug);
   const startedAt = Date.now();
@@ -138,7 +146,7 @@ export async function runChunkTriage(params: {
   try {
     const { object, usage, modelId } = await gateway.generateStructured({
       role: 'fast',
-      system: buildTriageSystemPrompt(activeCategories),
+      system: buildTriageSystemPrompt(activeCategories, excludedTopics),
       prompt,
       schema: createTriageResultSchema(allowedSlugs),
       schemaName: 'SessionChunkTriage',

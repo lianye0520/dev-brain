@@ -325,7 +325,16 @@ describe('@devbrain/shared schemas', () => {
         detailLevel: 'concise',
         tone: 'resume',
         customRules: ['保留关键数字指标', '每条要点不超过两行'],
+        excludedTopics: [],
       });
+
+      const withExcluded = BriefingStyleConfigSchema.parse({
+        excludedTopics: ['学校大论文模型与实验', '论文盲审'],
+      });
+      expect(withExcluded.excludedTopics).toEqual([
+        '学校大论文模型与实验',
+        '论文盲审',
+      ]);
       expect(
         merged.categories.find((c) => c.slug === 'career')?.description,
       ).toBe('重点沉淀量化工程成果与架构权衡');

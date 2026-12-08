@@ -12,14 +12,18 @@ import {
   CalendarBlank,
   CheckCircle,
   GitCommit,
+  MagnifyingGlass,
   Sparkle,
+  X,
 } from '@phosphor-icons/react';
 import type {
   AppSettings,
   BriefingCalendarDay,
+  CardCategory,
   DailyBriefing,
   DraftCard,
   KnowledgeCategoryConfig,
+  SessionSource,
   UpdateDraftCardRequest,
 } from '@devbrain/shared';
 import { DraftCardItem } from '../components/DraftCardItem.js';
@@ -29,6 +33,7 @@ import {
   type DevBrainApiClient,
   type SubmitReviewApiResponse,
 } from '../lib/api-client.js';
+import { getCategoryMeta } from '../lib/categories.js';
 
 interface BriefingPageProps {
   client: DevBrainApiClient;
@@ -39,6 +44,24 @@ interface BriefingPageProps {
 }
 
 type StatusFilter = 'all' | DraftCard['reviewStatus'];
+type SourceFilter = 'all' | SessionSource;
+type CategoryFilter = 'all' | CardCategory;
+
+const SOURCE_ORDER: SessionSource[] = [
+  'trae',
+  'workbuddy',
+  'gemini',
+  'codex',
+  'manual',
+];
+
+const SOURCE_LABELS: Record<SessionSource, string> = {
+  codex: 'Codex',
+  gemini: 'Gemini',
+  trae: 'Trae CN',
+  workbuddy: 'WorkBuddy',
+  manual: '手动投喂',
+};
 
 export function BriefingPage({
   client,
@@ -53,6 +76,10 @@ export function BriefingPage({
   const [calendarDays, setCalendarDays] = useState<BriefingCalendarDay[]>([]);
   const [briefing, setBriefing] = useState<DailyBriefing | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -69,9 +96,17 @@ export function BriefingPage({
     }
   }, [client]);
 
+  const resetFilters = useCallback(() => {
+    setStatusFilter('all');
+    setSourceFilter('all');
+    setCategoryFilter('all');
+    setTagFilter(null);
+    setSearchQuery('');
+  }, []);
+
   const loadLatest = useCallback(async () => {
     setLoading(true);
-    setStatusFilter('all');
+    resetFilters();
     try {
       const [res] = await Promise.all([
         client.getLatestBriefing(),
@@ -91,13 +126,13 @@ export function BriefingPage({
     } finally {
       setLoading(false);
     }
-  }, [client, onNotify, refreshCalendar]);
+  }, [client, onNotify, refreshCalendar, resetFilters]);
 
   const loadByDate = useCallback(
     async (dateStr: string) => {
       setLoading(true);
       setCompileResult(null);
-      setStatusFilter('all');
+      resetFilters();
       try {
         const res = await client.getBriefingByDate(dateStr);
         setBriefing(res.briefing);
@@ -114,7 +149,7 @@ export function BriefingPage({
         setLoading(false);
       }
     },
-    [client, onNotify],
+    [client, onNotify, resetFilters],
   );
 
   useEffect(() => {
@@ -127,7 +162,7 @@ export function BriefingPage({
     try {
       const res = await client.generateBriefing(selectedDate);
       setBriefing(res.briefing);
-      setStatusFilter('all');
+      resetFilters();
       void refreshCalendar();
       if (res.processedSegmentCount === 0) {
         onNotify({
@@ -225,10 +260,63 @@ export function BriefingPage({
     (c) => c.reviewStatus === 'discarded',
   ).length;
 
-  const filteredCards =
-    statusFilter === 'all'
-      ? cards
-      : cards.filter((c) => c.reviewStatus === statusFilter);
+  // 统计当前日简报涉及的 Agent 来源、目录分布与高频标签
+  const sourceOptions = SOURCE_ORDER.map((source) => ({
+    source,
+    label: SOURCE_LABELS[source],
+    count: cards.filter((c) => c.sourceRefs.some((r) => r.source === source))
+      .length,
+  })).filter((opt) => opt.count > 0);
+
+  const categoryCountMap = new Map<CardCategory, number>();
+  const tagCountMap = new Map<string, number>();
+  for (const card of cards) {
+    categoryCountMap.set(
+      card.category,
+      (categoryCountMap.get(card.category) ?? 0) + 1,
+    );
+    for (const tag of card.tags) {
+      tagCountMap.set(tag, (tagCountMap.get(tag) ?? 0) + 1);
+    }
+  }
+  const categoryOptions = Array.from(categoryCountMap.entries()).map(
+    ([slug, count]) => ({
+      slug,
+      name: getCategoryMeta(slug, categories).name,
+      count,
+    }),
+  );
+  const topTags = Array.from(tagCountMap.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 8)
+    .map(([tag, count]) => ({ tag, count }));
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredCards = cards.filter((c) => {
+    if (statusFilter !== 'all' && c.reviewStatus !== statusFilter) return false;
+    if (
+      sourceFilter !== 'all' &&
+      !c.sourceRefs.some((r) => r.source === sourceFilter)
+    ) {
+      return false;
+    }
+    if (categoryFilter !== 'all' && c.category !== categoryFilter) return false;
+    if (tagFilter && !c.tags.includes(tagFilter)) return false;
+    if (normalizedQuery) {
+      const haystack = [c.title, c.summary, c.contentMd, ...c.tags]
+        .join('\n')
+        .toLowerCase();
+      if (!haystack.includes(normalizedQuery)) return false;
+    }
+    return true;
+  });
+
+  const hasActiveFilters =
+    statusFilter !== 'all' ||
+    sourceFilter !== 'all' ||
+    categoryFilter !== 'all' ||
+    tagFilter !== null ||
+    normalizedQuery.length > 0;
 
   const filterTabs: Array<{
     key: StatusFilter;
@@ -400,50 +488,224 @@ export function BriefingPage({
         </div>
       ) : (
         <>
-          {/* 去盒化编辑感概览条 + 交互式 Linear 分段状态筛选器 */}
-          <section className="space-y-3 pb-2 border-b border-zinc-200/75">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-              <div className="text-xs font-mono text-zinc-500 tabular-nums">
-                简报日期：{briefing.briefingDate}
+          {/* 去盒化编辑感概览条 + 审阅状态与搜索栏 + Agent/主题多维筛选 */}
+          <section className="space-y-3.5 pb-4 border-b border-zinc-200/75">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="text-xs font-mono text-zinc-500 tabular-nums">
+                  简报日期：{briefing.briefingDate}
+                </div>
+
+                <div
+                  className="inline-flex flex-wrap items-center gap-1 bg-zinc-100/85 p-1 rounded-lg"
+                  role="tablist"
+                  aria-label="卡片状态筛选"
+                >
+                  {filterTabs.map((tab) => {
+                    const active = statusFilter === tab.key;
+                    return (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setStatusFilter(tab.key)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer tabular-nums ${
+                          active
+                            ? 'bg-white text-zinc-950 shadow-xs ring-1 ring-zinc-950/6'
+                            : 'text-zinc-600 hover:text-zinc-950'
+                        }`}
+                      >
+                        <span>{tab.label}</span>
+                        <span
+                          className={
+                            active ? 'text-emerald-700' : 'text-zinc-400'
+                          }
+                        >
+                          {tab.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
-              <div
-                className="inline-flex flex-wrap items-center gap-1 bg-zinc-100/85 p-1 rounded-lg self-start"
-                role="tablist"
-                aria-label="卡片状态筛选"
-              >
-                {filterTabs.map((tab) => {
-                  const active = statusFilter === tab.key;
-                  return (
+              {cards.length > 0 && (
+                <div className="relative w-full lg:w-64">
+                  <MagnifyingGlass
+                    size={15}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none"
+                  />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="检索标题、摘要或标签..."
+                    aria-label="检索简报卡片"
+                    className="w-full rounded-lg border border-zinc-200/90 bg-white pl-8 pr-8 py-1.5 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 focus:outline-none"
+                  />
+                  {searchQuery && (
                     <button
-                      key={tab.key}
                       type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setStatusFilter(tab.key)}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer tabular-nums ${
-                        active
-                          ? 'bg-white text-zinc-950 shadow-xs ring-1 ring-zinc-950/6'
-                          : 'text-zinc-600 hover:text-zinc-950'
-                      }`}
+                      aria-label="清空检索"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-zinc-400 hover:text-zinc-700 cursor-pointer"
                     >
-                      <span>{tab.label}</span>
-                      <span
-                        className={
-                          active ? 'text-emerald-700' : 'text-zinc-400'
-                        }
-                      >
-                        {tab.count}
-                      </span>
+                      <X size={13} />
                     </button>
-                  );
-                })}
-              </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <p className="border-l-2 border-emerald-700 pl-3.5 py-0.5 text-sm text-zinc-700 leading-relaxed">
               {briefing.overview ?? '本批采集暂未产成总结概览。'}
             </p>
+
+            {/* 按 Agent 来源与按主题（知识目录 + 高频标签）多维筛选条 */}
+            {cards.length > 0 &&
+              (sourceOptions.length > 0 ||
+                categoryOptions.length > 0 ||
+                topTags.length > 0) && (
+                <div className="pt-1 flex flex-col gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                    {sourceOptions.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-zinc-400 font-medium mr-0.5">
+                          Agent
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSourceFilter('all')}
+                          className={`rounded-md px-2 py-1 font-medium transition cursor-pointer ${
+                            sourceFilter === 'all'
+                              ? 'bg-zinc-900 text-white'
+                              : 'bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200/70'
+                          }`}
+                        >
+                          全部
+                        </button>
+                        {sourceOptions.map((opt) => {
+                          const active = sourceFilter === opt.source;
+                          return (
+                            <button
+                              key={opt.source}
+                              type="button"
+                              onClick={() =>
+                                setSourceFilter(active ? 'all' : opt.source)
+                              }
+                              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition cursor-pointer tabular-nums ${
+                                active
+                                  ? 'bg-zinc-900 text-white'
+                                  : 'bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200/70'
+                              }`}
+                            >
+                              <span>{opt.label}</span>
+                              <span
+                                className={
+                                  active ? 'text-zinc-300' : 'text-zinc-400'
+                                }
+                              >
+                                {opt.count}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {categoryOptions.length > 1 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-zinc-400 font-medium mr-0.5">
+                          目录
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setCategoryFilter('all')}
+                          className={`rounded-md px-2 py-1 font-medium transition cursor-pointer ${
+                            categoryFilter === 'all'
+                              ? 'bg-emerald-700 text-white'
+                              : 'bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200/70'
+                          }`}
+                        >
+                          全部
+                        </button>
+                        {categoryOptions.map((opt) => {
+                          const active = categoryFilter === opt.slug;
+                          return (
+                            <button
+                              key={opt.slug}
+                              type="button"
+                              onClick={() =>
+                                setCategoryFilter(active ? 'all' : opt.slug)
+                              }
+                              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition cursor-pointer tabular-nums ${
+                                active
+                                  ? 'bg-emerald-700 text-white'
+                                  : 'bg-zinc-100/80 text-zinc-600 hover:bg-zinc-200/70'
+                              }`}
+                            >
+                              <span>{opt.name}</span>
+                              <span
+                                className={
+                                  active ? 'text-emerald-100' : 'text-zinc-400'
+                                }
+                              >
+                                {opt.count}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {hasActiveFilters && (
+                      <div className="ml-auto flex items-center gap-2 text-zinc-500 tabular-nums">
+                        <span>
+                          匹配 {filteredCards.length} / {cards.length} 张
+                        </span>
+                        <button
+                          type="button"
+                          onClick={resetFilters}
+                          className="text-emerald-700 hover:text-emerald-800 font-medium cursor-pointer"
+                        >
+                          重置筛选
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {topTags.length > 0 && (
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                      <span className="text-zinc-400 font-medium shrink-0 mr-0.5">
+                        主题
+                      </span>
+                      {topTags.map((item) => {
+                        const active = tagFilter === item.tag;
+                        return (
+                          <button
+                            key={item.tag}
+                            type="button"
+                            onClick={() =>
+                              setTagFilter(active ? null : item.tag)
+                            }
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-medium shrink-0 transition cursor-pointer tabular-nums ${
+                              active
+                                ? 'border-emerald-700 bg-emerald-50 text-emerald-800'
+                                : 'border-zinc-200/85 bg-white text-zinc-600 hover:bg-zinc-50'
+                            }`}
+                          >
+                            <span>#{item.tag}</span>
+                            <span className="text-[11px] text-zinc-400">
+                              {item.count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
           </section>
 
           {cards.length === 0 ? (
@@ -455,14 +717,14 @@ export function BriefingPage({
               <p className="text-sm text-zinc-600">当前筛选条件下暂无卡片。</p>
               <button
                 type="button"
-                onClick={() => setStatusFilter('all')}
+                onClick={resetFilters}
                 className="inline-flex items-center rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 cursor-pointer"
               >
-                查看全部卡片
+                重置全部筛选
               </button>
             </div>
           ) : (
-            <div className="space-y-3.5 pb-16">
+            <div className="space-y-4 pb-20">
               {filteredCards.map((card) => (
                 <DraftCardItem
                   key={card.id}
@@ -483,7 +745,7 @@ export function BriefingPage({
       {/* 当存在至少 1 张已勾选入库（approved）的卡片时，底部吸底显示一键编译按钮 */}
       {approvedCount > 0 && (
         <div className="fixed bottom-16 md:bottom-4 inset-x-0 md:left-60 z-20 px-4 pointer-events-none">
-          <div className="animate-panel-in max-w-3xl mx-auto pointer-events-auto rounded-xl border border-emerald-200 bg-white/95 backdrop-blur shadow-[0_8px_28px_-6px_rgba(9,9,11,0.12)] px-4 py-3 flex items-center justify-between gap-3">
+          <div className="animate-panel-in max-w-4xl mx-auto pointer-events-auto rounded-xl border border-emerald-200 bg-white/95 backdrop-blur shadow-[0_8px_28px_-6px_rgba(9,9,11,0.12)] px-4 py-3 flex items-center justify-between gap-3">
             <div className="text-xs sm:text-sm text-zinc-700">
               已勾选{' '}
               <span className="font-semibold text-emerald-700 tabular-nums">

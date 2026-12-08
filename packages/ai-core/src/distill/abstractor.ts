@@ -182,6 +182,13 @@ export function buildAbstractSystemPrompt(
     .join('\n\n');
 
   const styleGuide = formatBriefingStylePrompt(briefingStyle);
+  const excludedTopics = (briefingStyle?.excludedTopics ?? [])
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const exclusionGuard =
+    excludedTopics.length > 0
+      ? `\n\n【用户排除主题兜底（严禁生成卡片）】\n以下主题已被用户排除：\n${excludedTopics.map((t) => `- ${t}`).join('\n')}\n严禁为上述排除主题生成任何草稿卡片，也不得在 overview 中归纳相关内容；若仅剩非排除主题内容则正常提炼，若全部命中排除主题则返回 cards: []。`
+      : '';
 
   return `你是 DevBrain 的个人工程资产提炼专家。
 请将以下经过初步降噪的技术亮点合并去重，提炼为结构化、安全、可长期复用或写入简历的草稿卡片。
@@ -196,7 +203,7 @@ export function buildAbstractSystemPrompt(
 ${categorySpecs}
 
 【用户简报写作偏好】
-${styleGuide}
+${styleGuide}${exclusionGuard}
 
 【其他要求】
 - summary 用 1~2 句话讲清核心结论，适合手机端快速扫读；

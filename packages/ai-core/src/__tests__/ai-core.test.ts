@@ -13,6 +13,7 @@ import type {
 } from '@devbrain/shared';
 import {
   buildAbstractSystemPrompt,
+  buildTriageSystemPrompt,
   chunkSessionSegments,
   DistillationPipeline,
   InMemoryTraceRecorder,
@@ -868,6 +869,7 @@ describe('@devbrain/ai-core', () => {
           detailLevel: 'concise',
           tone: 'resume',
           customRules: ['尽量突出量化指标', '结论前置'],
+          excludedTopics: [],
         },
       );
 
@@ -958,6 +960,98 @@ describe('@devbrain/ai-core', () => {
         gateway: tunerGateway,
       });
       expect(resNoProposals.proposals).toEqual([]);
+    });
+
+    it('injects excludedTopics into both triage and abstractor prompts during distillation', async () => {
+      const triagePrompt = buildTriageSystemPrompt([], ['学校大论文模型实验']);
+      expect(triagePrompt).toContain('【用户明确排除的主题（最高优先级，命中即跳过）】');
+      expect(triagePrompt).toContain('学校大论文模型实验');
+
+      const abstractPrompt = buildAbstractSystemPrompt([], {
+        detailLevel: 'balanced',
+        tone: 'pragmatic',
+        customRules: [],
+        excludedTopics: ['学校大论文模型实验'],
+      });
+      expect(abstractPrompt).toContain('【用户排除主题兜底（严禁生成卡片）】');
+      expect(abstractPrompt).toContain('学校大论文模型实验');
+
+      const capturedSystems: Array<{ schemaName: string; system: string }> = [];
+      const exclusionGateway = new MockLlmGateway({
+        onStructured: async (params) => {
+          capturedSystems.push({
+            schemaName: params.schemaName,
+            system: params.system,
+          });
+          if (params.schemaName === 'SessionChunkTriage') {
+            return {
+              object: {
+                hasValue: true,
+                valuableHighlights: [
+                  {
+                    topic: 'Redis 流水线优化',
+                    categoryHint: 'knowledge',
+                    keyPoints: ['减少 RTT'],
+                    evidenceSummary: '批量写入压测降低延迟',
+                  },
+                ],
+                updatedRollingSummary: '完成优化',
+              },
+              usage: { inputTokens: 80, outputTokens: 40 },
+            };
+          }
+          return {
+            object: {
+              overview: 'Redis 优化。',
+              cards: [
+                {
+                  category: 'knowledge',
+                  title: 'Redis Pipeline 批量优化',
+                  summary: '合并往返耗时。',
+                  contentMd: '## 关键点\n\n减少 RTT。',
+                  tags: ['redis'],
+                  sourceSegmentIds: ['seg-1'],
+                  redactionWarnings: [],
+                },
+              ],
+            },
+            usage: { inputTokens: 120, outputTokens: 60 },
+          };
+        },
+      });
+
+      const pipeline = new DistillationPipeline(exclusionGateway);
+      const trace = new InMemoryTraceRecorder();
+      await pipeline.run({
+        briefingDate: '2026-12-08',
+        segments: [
+          {
+            id: 'seg-1',
+            source: 'gemini',
+            externalSessionId: 's-exc',
+            seq: 0,
+            projectName: null,
+            capturedAt: '2026-12-08T08:00:00.000Z',
+            messages: [{ role: 'user', content: '讨论 Redis Pipeline 批量操作' }],
+          },
+        ],
+        briefingStyle: {
+          detailLevel: 'balanced',
+          tone: 'pragmatic',
+          customRules: [],
+          excludedTopics: ['学术论文盲审与消融实验'],
+        },
+        trace,
+      });
+
+      expect(
+        capturedSystems.find((c) => c.schemaName === 'SessionChunkTriage')
+          ?.system,
+      ).toContain('学术论文盲审与消融实验');
+      expect(
+        capturedSystems.find((c) => c.schemaName === 'DailyBriefingDrafts')
+          ?.system,
+      ).toContain('学术论文盲审与消融实验');
     });
   });
 });

@@ -137,6 +137,7 @@ export function applyStyleTuningProposals(
       detailLevel,
       tone,
       customRules,
+      excludedTopics: [...(settings.briefingStyle.excludedTopics ?? [])],
     },
   };
 }

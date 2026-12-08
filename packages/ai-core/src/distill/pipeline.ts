@@ -129,6 +129,7 @@ export class DistillationPipeline {
         chunk,
         priorRollingSummary: priorSummary,
         categories: configuredCategories,
+        excludedTopics: params.briefingStyle?.excludedTopics,
         gateway: this.gateway,
         trace,
       });

@@ -185,7 +185,7 @@ export function AppShell({
 
       {/* 主内容区（桌面端避开左侧栏，移动端留出底部导航空间） */}
       <main className="flex-1 md:pl-60 pb-24 md:pb-12 bg-white">
-        <div className="max-w-5xl mx-auto px-4 sm:px-8 py-6 sm:py-8">
+        <div className="max-w-6xl mx-auto px-5 sm:px-8 lg:px-10 py-6 sm:py-8">
           {toast && (
             <div
               className={`animate-toast-in mb-5 flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${

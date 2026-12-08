@@ -151,6 +151,11 @@ export const BriefingStyleConfigSchema = z.object({
   detailLevel: BriefingDetailLevelSchema.default('balanced'),
   tone: BriefingToneSchema.default('pragmatic'),
   customRules: z.array(z.string().trim().min(1).max(200)).max(20).default([]),
+  /** 用户明确排除的主题列表（语义拦截，命中后不参与蒸馏与生成卡片） */
+  excludedTopics: z
+    .array(z.string().trim().min(1).max(200))
+    .max(30)
+    .default([]),
 });
 export type BriefingStyleConfig = z.infer<typeof BriefingStyleConfigSchema>;
 
@@ -159,6 +164,7 @@ export const DEFAULT_BRIEFING_STYLE: BriefingStyleConfig = {
   detailLevel: 'balanced',
   tone: 'pragmatic',
   customRules: [],
+  excludedTopics: [],
 };
 
 /** 服务端聚合配置对象 */
@@ -175,6 +181,7 @@ export const AppSettingsSchema = z.object({
     detailLevel: DEFAULT_BRIEFING_STYLE.detailLevel,
     tone: DEFAULT_BRIEFING_STYLE.tone,
     customRules: [],
+    excludedTopics: [],
   })),
   collectorStatus: CollectorStatusSchema.optional(),
 });

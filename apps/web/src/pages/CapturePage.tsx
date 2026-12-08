@@ -122,15 +122,16 @@ export function CapturePage({
   }
 
   return (
-    <div className="max-w-3xl space-y-8">
+    <div className="w-full space-y-6">
       <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-zinc-950">
         快捷投喂
       </h1>
 
-      <form
-        onSubmit={handleSubmit}
-        className="rounded-xl border border-zinc-200/80 bg-zinc-50/45 p-5 sm:p-6 space-y-4"
-      >
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        <form
+          onSubmit={handleSubmit}
+          className="lg:col-span-8 rounded-xl border border-zinc-200/80 bg-zinc-50/45 p-5 sm:p-6 space-y-4"
+        >
         <div>
           <label
             htmlFor="capture-url"
@@ -248,39 +249,72 @@ export function CapturePage({
             {submitting ? '正在录入...' : '加入待蒸馏队列'}
           </button>
         </div>
-      </form>
+        </form>
 
-      {recentItems.length > 0 && (
-        <section className="border-t border-zinc-200/80 pt-6">
-          <h2 className="text-sm font-semibold tracking-tight text-zinc-950 mb-3">
-            本次会话已投喂记录
-          </h2>
-          <ul className="divide-y divide-zinc-100">
-            {recentItems.map((item) => (
-              <li
-                key={item.id}
-                className="py-2.5 flex items-center justify-between gap-3 text-sm"
+        {/* 右侧栏：本次会话投喂实况与直达简报引导，填补宽屏视觉重心 */}
+        <section className="lg:col-span-4 rounded-xl border border-zinc-200/80 bg-white p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold tracking-tight text-zinc-950">
+              本次投喂记录
+            </h2>
+            {recentItems.length > 0 && (
+              <span className="text-xs font-mono text-zinc-400 tabular-nums">
+                {recentItems.length} 条
+              </span>
+            )}
+          </div>
+
+          {recentItems.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-zinc-200 bg-zinc-50/50 p-5 text-xs text-zinc-500 leading-relaxed space-y-2">
+              <p>提交后的网页链接或学习笔记会自动进入今天（待蒸馏）收件箱。</p>
+              <button
+                type="button"
+                onClick={onNavigateBriefing}
+                className="inline-flex items-center gap-1 font-medium text-emerald-700 hover:text-emerald-800 cursor-pointer transition"
               >
-                <div className="min-w-0">
-                  <div className="font-medium text-zinc-900 truncate flex items-center gap-1.5">
-                    <CheckCircle
-                      size={15}
-                      className="text-emerald-700 shrink-0"
-                    />
-                    {item.title}
-                  </div>
-                  <div className="text-xs text-zinc-400 truncate mt-0.5">
-                    {item.sourceLabel}
-                  </div>
-                </div>
-                <div className="text-xs text-zinc-400 font-mono tabular-nums shrink-0">
-                  {item.deduplicated ? '幂等去重' : item.createdAt}
-                </div>
-              </li>
-            ))}
-          </ul>
+                <Newspaper size={14} />
+                去今日简报查看
+              </button>
+            </div>
+          ) : (
+            <>
+              <ul className="divide-y divide-zinc-100">
+                {recentItems.map((item) => (
+                  <li
+                    key={item.id}
+                    className="py-2.5 first:pt-0 last:pb-0 space-y-1 text-sm"
+                  >
+                    <div className="font-medium text-zinc-900 truncate flex items-center gap-1.5">
+                      <CheckCircle
+                        size={15}
+                        className="text-emerald-700 shrink-0"
+                      />
+                      <span className="truncate">{item.title}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-xs text-zinc-400 tabular-nums">
+                      <span className="truncate">{item.sourceLabel}</span>
+                      <span className="font-mono shrink-0">
+                        {item.deduplicated ? '幂等去重' : item.createdAt}
+                      </span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+
+              <div className="pt-2 border-t border-zinc-100">
+                <button
+                  type="button"
+                  onClick={onNavigateBriefing}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-3 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950 transition cursor-pointer"
+                >
+                  <Newspaper size={14} />
+                  去今日简报生成卡片
+                </button>
+              </div>
+            </>
+          )}
         </section>
-      )}
+      </div>
     </div>
   );
 }

@@ -564,6 +564,7 @@ describe('Server configuration & API integration', () => {
       detailLevel: 'balanced',
       tone: 'pragmatic',
       customRules: [],
+      excludedTopics: [],
     });
 
     const updateRes = await app.request('/api/settings', {
@@ -575,6 +576,7 @@ describe('Server configuration & API integration', () => {
           detailLevel: 'concise',
           tone: 'resume',
           customRules: ['先给结论后给原因', '最多三个要点'],
+          excludedTopics: ['学校大论文实验'],
         },
       }),
     });
@@ -584,6 +586,7 @@ describe('Server configuration & API integration', () => {
       detailLevel: 'concise',
       tone: 'resume',
       customRules: ['先给结论后给原因', '最多三个要点'],
+      excludedTopics: ['学校大论文实验'],
     });
 
     const reloadRes = await app.request('/api/settings');

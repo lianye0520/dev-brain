@@ -406,10 +406,12 @@ describe('Server AI Pipeline end-to-end', () => {
 
   it('passes briefingStyle into distillation and serves non-mutating card rewrite proposals with compiled guard', async () => {
     const gateway = new ScriptedLlmGateway();
+    const triageSystems: string[] = [];
     const abstractSystems: string[] = [];
 
     gateway.onStructured = async (params) => {
       if (params.schemaName === 'SessionChunkTriage') {
+        triageSystems.push(params.system);
         return {
           object: {
             hasValue: true,
@@ -483,6 +485,7 @@ describe('Server AI Pipeline end-to-end', () => {
           detailLevel: 'detailed',
           tone: 'study',
           customRules: ['必须标明适用边界条件'],
+          excludedTopics: ['学校大论文模型与消融实验'],
         },
       }),
     });
@@ -514,7 +517,9 @@ describe('Server AI Pipeline end-to-end', () => {
     expect(genRes.status).toBe(200);
     const genJson = await genRes.json();
     const cardId = genJson.briefing.cards[0].id as string;
+    expect(triageSystems[0]).toContain('学校大论文模型与消融实验');
     expect(abstractSystems[0]).toContain('必须标明适用边界条件');
+    expect(abstractSystems[0]).toContain('学校大论文模型与消融实验');
     expect(abstractSystems[0]).toContain('学习笔记');
 
     // 2. 调用 POST /api/cards/:id/rewrite，校验返回重写预览与提案，同时原卡片和设置保持原封不动
