@@ -21,7 +21,8 @@ import {
 } from './lib/connection.js';
 import { BriefingPage } from './pages/BriefingPage.js';
 import { CapturePage } from './pages/CapturePage.js';
-import { RunsSettingsPage } from './pages/RunsSettingsPage.js';
+import { RunsPage } from './pages/RunsPage.js';
+import { SettingsPage } from './pages/SettingsPage.js';
 import { WikiPage } from './pages/WikiPage.js';
 
 export function App() {
@@ -117,8 +118,9 @@ export function App() {
       {activeTab === 'wiki' && (
         <WikiPage client={client} categories={categories} onNotify={notify} />
       )}
-      {activeTab === 'runs' && (
-        <RunsSettingsPage
+      {activeTab === 'runs' && <RunsPage client={client} onNotify={notify} />}
+      {activeTab === 'settings' && (
+        <SettingsPage
           client={client}
           connection={connection}
           onUpdateConnection={(next) => {

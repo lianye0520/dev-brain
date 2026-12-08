@@ -294,7 +294,7 @@ export function DraftCardItem({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  我的补充备注（userNote，编译入库时权重最高）
+                  补充备注
                 </label>
                 <input
                   type="text"

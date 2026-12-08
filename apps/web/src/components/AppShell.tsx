@@ -9,17 +9,18 @@ import {
   BookOpenText,
   Brain,
   CheckCircle,
+  GearSix,
   LockKey,
   Newspaper,
   PlusCircle,
   Pulse,
-  Sliders,
+  TerminalWindow,
   Warning,
   X,
 } from '@phosphor-icons/react';
 import type { CollectorStatus } from '@devbrain/shared';
 
-export type AppTab = 'briefing' | 'capture' | 'wiki' | 'runs';
+export type AppTab = 'briefing' | 'capture' | 'wiki' | 'runs' | 'settings';
 
 export interface ToastNotice {
   type: 'success' | 'error';
@@ -46,7 +47,8 @@ const NAV_ITEMS: Array<{
   { id: 'briefing', label: '今日简报', shortLabel: '简报', icon: Newspaper },
   { id: 'capture', label: '快捷投喂', shortLabel: '投喂', icon: PlusCircle },
   { id: 'wiki', label: 'Wiki 知识库', shortLabel: 'Wiki', icon: BookOpenText },
-  { id: 'runs', label: '追踪与设置', shortLabel: '设置', icon: Sliders },
+  { id: 'runs', label: '运行追踪', shortLabel: '追踪', icon: TerminalWindow },
+  { id: 'settings', label: '系统设置', shortLabel: '设置', icon: GearSix },
 ];
 
 export function AppShell({
@@ -70,13 +72,8 @@ export function AppShell({
             <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
               <Brain size={19} weight="duotone" />
             </div>
-            <div>
-              <div className="text-sm font-semibold text-slate-900 leading-tight">
-                DevBrain
-              </div>
-              <div className="text-[11px] text-slate-500">
-                工程资产外置大脑
-              </div>
+            <div className="text-sm font-semibold text-slate-900 leading-tight">
+              DevBrain
             </div>
           </div>
 
@@ -218,9 +215,9 @@ export function AppShell({
         </div>
       </main>
 
-      {/* 移动端底部固定 4 标签栏（适配 iPhone 刘海/Home 条安全区，方便单手批复） */}
+      {/* 移动端底部固定 5 标签栏（适配 iPhone 刘海/Home 条安全区，方便单手批复） */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 pb-[env(safe-area-inset-bottom)]">
-        <div className="grid grid-cols-4 h-14">
+        <div className="grid grid-cols-5 h-14">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;

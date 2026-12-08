@@ -133,6 +133,17 @@ export function BriefingPage({
     try {
       const res = await client.updateCard(cardId, patch);
       setBriefing(res.briefing);
+      // 编辑详情保存时给出明确提示；单纯勾选入库/丢弃保留即时视觉状态切换不刷屏
+      if (
+        patch.title !== undefined ||
+        patch.summary !== undefined ||
+        patch.contentMd !== undefined ||
+        patch.category !== undefined ||
+        patch.tags !== undefined ||
+        patch.userNote !== undefined
+      ) {
+        onNotify({ type: 'success', message: '卡片修改已保存。' });
+      }
     } catch (err) {
       onNotify({
         type: 'error',
@@ -187,14 +198,9 @@ export function BriefingPage({
     <div className="space-y-5">
       {/* 顶部控制条：日期切换 + 立即蒸馏按钮 */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-semibold text-slate-900">
-            每日简报审阅
-          </h1>
-          <p className="text-sm text-slate-500 mt-0.5">
-            AI 负责降噪脱敏，你只需花一两分钟勾选入库或补一句备注。
-          </p>
-        </div>
+        <h1 className="text-xl sm:text-2xl font-semibold text-slate-900">
+          每日简报
+        </h1>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">

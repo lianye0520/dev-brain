@@ -64,14 +64,9 @@ export function AuthGate({ initialConnection, onUnlocked }: AuthGateProps) {
           <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
             <Brain size={22} weight="duotone" />
           </div>
-          <div>
-            <h1 className="text-lg font-semibold text-slate-900">
-              解锁 DevBrain 工作台
-            </h1>
-            <p className="text-xs text-slate-500">
-              个人工程资产与履历外置大脑
-            </p>
-          </div>
+          <h1 className="text-lg font-semibold text-slate-900">
+            解锁 DevBrain
+          </h1>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -87,12 +82,9 @@ export function AuthGate({ initialConnection, onUnlocked }: AuthGateProps) {
               type="url"
               value={serverUrl}
               onChange={(e) => setServerUrl(e.target.value)}
-              placeholder="留空默认连接当前同源服务 /api"
+              placeholder="留空默认连接当前同源 /api"
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
             />
-            <p className="mt-1 text-xs text-slate-500">
-              本机开发保持留空即可；迁上云服务器后填写公网 HTTPS 域名。
-            </p>
           </div>
 
           <div>

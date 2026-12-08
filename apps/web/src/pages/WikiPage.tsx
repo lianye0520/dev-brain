@@ -210,14 +210,9 @@ export function WikiPage({ client, categories, onNotify }: WikiPageProps) {
     <div className="space-y-5">
       {/* 顶部标题与子标签切换 */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-semibold text-slate-900">
-            LLM-Wiki 知识库
-          </h1>
-          <p className="text-sm text-slate-500 mt-0.5">
-            纯文本 Markdown + Git 原子版本管理，随时可浏览 Diff 或安全回滚。
-          </p>
-        </div>
+        <h1 className="text-xl sm:text-2xl font-semibold text-slate-900">
+          Wiki 知识库
+        </h1>
 
         <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 self-start">
           <button
