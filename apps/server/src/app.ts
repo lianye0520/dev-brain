@@ -36,6 +36,7 @@ import { BadRequestError, HttpError } from './errors.js';
 import { createTokenAuthMiddleware } from './middleware/auth.js';
 import { dispatchNotification } from './notifiers/notifiers.js';
 import {
+  formatDateInTimezone,
   validateScheduleConfig,
   type DevBrainScheduler,
 } from './scheduler/scheduler.js';
@@ -386,6 +387,22 @@ export function createApp(deps: AppDeps): Hono {
   app.get('/api/briefings/latest', webAuth, (c) => {
     const briefing = repo.getLatestBriefing(userId);
     return c.json({ briefing });
+  });
+
+  /** 汇总近期各自然日的简报与未蒸馏增量计数，供前端日历快捷切换（必须注册在 :date 之前） */
+  app.get('/api/briefings/calendar', webAuth, (c) => {
+    const rawLimit = c.req.query('limit');
+    const parsedLimit = rawLimit ? Number(rawLimit) : 30;
+    const limit = Number.isFinite(parsedLimit)
+      ? Math.min(90, Math.max(1, Math.trunc(parsedLimit)))
+      : 30;
+    const timezone = repo.getSettings(userId).schedule.timezone;
+    const days = repo.listBriefingCalendarDays(
+      userId,
+      (d) => formatDateInTimezone(d, timezone),
+      limit,
+    );
+    return c.json({ timezone, days });
   });
 
   /** 按自然日 YYYY-MM-DD 查询指定日期的简报 */

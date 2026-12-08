@@ -21,6 +21,7 @@ import type {
   CardCategory,
   DraftCard,
   KnowledgeCategoryConfig,
+  SourceRef,
   UpdateDraftCardRequest,
 } from '@devbrain/shared';
 import type { DevBrainApiClient } from '../lib/api-client.js';
@@ -145,7 +146,7 @@ export function DraftCardItem({
           </span>
           {card.sourceRefs.length > 0 && (
             <span className="text-xs text-zinc-400 tabular-nums">
-              来源 {card.sourceRefs.length} 段 ({card.sourceRefs[0]?.source})
+              来源 {card.sourceRefs.length} 段 ({formatSourceSummary(card.sourceRefs)})
             </span>
           )}
         </div>
@@ -413,4 +414,34 @@ export function DraftCardItem({
       )}
     </article>
   );
+}
+
+/** 将来源段归并成「工具名 · 原对话日期（或日期区间）」短标签，避免跨天补采混淆时间 */
+function formatSourceSummary(refs: SourceRef[]): string {
+  const sources = Array.from(new Set(refs.map((r) => r.source))).join(' / ');
+  const currentYear = String(new Date().getFullYear());
+  const localDates = Array.from(
+    new Set(
+      refs
+        .map((r) => toLocalDateLabel(r.capturedAt, currentYear))
+        .filter((d): d is string => Boolean(d)),
+    ),
+  ).sort();
+
+  if (localDates.length === 0) {
+    return sources;
+  }
+  if (localDates.length === 1) {
+    return `${sources} · ${localDates[0]}`;
+  }
+  return `${sources} · ${localDates[0]} ~ ${localDates[localDates.length - 1]}`;
+}
+
+function toLocalDateLabel(iso: string, currentYear: string): string | null {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  const year = String(date.getFullYear());
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return year === currentYear ? `${month}-${day}` : `${year}-${month}-${day}`;
 }

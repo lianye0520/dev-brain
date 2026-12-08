@@ -105,6 +105,79 @@ export function formatDateInTimezone(date: Date, timezone: string): string {
 }
 
 /**
+ * 计算指定 IANA 时区下某自然日（YYYY-MM-DD）的精确 UTC 左闭右开区间 `[fromIso, toExclusiveIso)`。
+ * 通过两轮 Intl 时区反推修正，确保在夏令时切换日与任意时区下均精确无偏差。
+ */
+export function getDayBoundsInTimezone(
+  dateStr: string,
+  timezone: string,
+): { fromIso: string; toExclusiveIso: string } {
+  const parts = dateStr.split('-').map(Number);
+  const year = parts[0] ?? 1970;
+  const month = parts[1] ?? 1;
+  const day = parts[2] ?? 1;
+
+  const nextUtc = new Date(Date.UTC(year, month - 1, day + 1));
+  const nextDateStr = [
+    String(nextUtc.getUTCFullYear()).padStart(4, '0'),
+    String(nextUtc.getUTCMonth() + 1).padStart(2, '0'),
+    String(nextUtc.getUTCDate()).padStart(2, '0'),
+  ].join('-');
+
+  return {
+    fromIso: resolveLocalMidnightUtc(dateStr, timezone).toISOString(),
+    toExclusiveIso: resolveLocalMidnightUtc(nextDateStr, timezone).toISOString(),
+  };
+}
+
+function resolveLocalMidnightUtc(dateStr: string, timezone: string): Date {
+  const [year, month, day] = dateStr.split('-').map(Number);
+  const desiredUtcMs = Date.UTC(year!, month! - 1, day!, 0, 0, 0, 0);
+
+  let fmt: Intl.DateTimeFormat;
+  try {
+    fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+  } catch {
+    return new Date(desiredUtcMs);
+  }
+
+  const computeRenderedAsUtcMs = (utcMs: number): number => {
+    const map = new Map<string, number>();
+    for (const part of fmt.formatToParts(new Date(utcMs))) {
+      if (part.type !== 'literal') {
+        map.set(part.type, Number(part.value));
+      }
+    }
+    return Date.UTC(
+      map.get('year') ?? year!,
+      (map.get('month') ?? month!) - 1,
+      map.get('day') ?? day!,
+      map.get('hour') ?? 0,
+      map.get('minute') ?? 0,
+      map.get('second') ?? 0,
+      0,
+    );
+  };
+
+  let guess = desiredUtcMs;
+  for (let i = 0; i < 2; i += 1) {
+    const diffMs = desiredUtcMs - computeRenderedAsUtcMs(guess);
+    guess += diffMs;
+    if (diffMs === 0) break;
+  }
+  return new Date(guess);
+}
+
+/**
  * DevBrain 动态 Cron 调度器，支持运行时热重载与幂等防重入。
  */
 export class DevBrainScheduler {

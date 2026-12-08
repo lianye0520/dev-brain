@@ -217,7 +217,7 @@ describe('Server AI Pipeline end-to-end', () => {
             seq: 0,
             contentHash: 'h1',
             projectName: 'api-gateway',
-            capturedAt: new Date(Date.now() - 3_600_000).toISOString(),
+            capturedAt: '2026-12-06T03:00:00.000Z',
             messages: [{ role: 'user', content: '设计动态限流' }],
             redactionMeta: { totalHits: 0, ruleCounts: {} },
           },
@@ -267,7 +267,7 @@ describe('Server AI Pipeline end-to-end', () => {
             seq: 1,
             contentHash: 'h2',
             projectName: 'api-gateway',
-            capturedAt: new Date(Date.now() - 60_000).toISOString(),
+            capturedAt: '2026-12-06T08:00:00.000Z',
             messages: [{ role: 'user', content: '补充熔断降级阈值' }],
             redactionMeta: { totalHits: 0, ruleCounts: {} },
           },
@@ -498,7 +498,7 @@ describe('Server AI Pipeline end-to-end', () => {
             seq: 0,
             contentHash: 'h-idx',
             projectName: 'db-tuning',
-            capturedAt: new Date(Date.now() - 1000).toISOString(),
+            capturedAt: '2026-12-08T02:00:00.000Z',
             messages: [{ role: 'user', content: '覆盖索引优化' }],
             redactionMeta: { totalHits: 0, ruleCounts: {} },
           },
@@ -550,5 +550,165 @@ describe('Server AI Pipeline end-to-end', () => {
       body: JSON.stringify({ instruction: '尝试修改已入库卡片' }),
     });
     expect(compiledRes.status).toBe(409);
+  });
+
+  it('scopes distillation strictly by calendar day in configured timezone and reports days in GET /api/briefings/calendar', async () => {
+    const gateway = new ScriptedLlmGateway();
+    gateway.onStructured = async (params) => {
+      if (params.schemaName === 'SessionChunkTriage') {
+        return {
+          object: {
+            hasValue: true,
+            valuableHighlights: [
+              {
+                topic: '按日隔离蒸馏验证',
+                categoryHint: 'knowledge',
+                keyPoints: ['仅认领目标自然日分段'],
+                evidenceSummary: '测试自然日时间边界',
+              },
+            ],
+            updatedRollingSummary: '完成自然日验证',
+          },
+        };
+      }
+      return {
+        object: {
+          overview: '当日知识摘要。',
+          cards: [
+            {
+              category: 'knowledge',
+              title: '自然日边界隔离蒸馏验证',
+              summary: '确保历史分段不会污染当日简报。',
+              contentMd: '## 核心结论\n\n仅蒸馏目标自然日内的对话。',
+              tags: ['briefing'],
+              sourceSegmentIds: [],
+              redactionWarnings: [],
+            },
+          ],
+        },
+      };
+    };
+
+    const { app, dbHandle } = await setupPipelineHarness(gateway);
+
+    // 分别写入 12-06、12-07 与跨零点 12-08（UTC 2026-12-07T16:30:00Z = 东八区 12-08 00:30）三段会话
+    const ingestRes = await app.request('/api/ingest/segments', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        segments: [
+          {
+            source: 'gemini',
+            externalSessionId: 'sess-day-06',
+            seq: 0,
+            contentHash: 'h-day-06',
+            capturedAt: '2026-12-06T04:00:00.000Z',
+            messages: [{ role: 'user', content: '12月6日研究' }],
+            redactionMeta: { totalHits: 0, ruleCounts: {} },
+          },
+          {
+            source: 'trae',
+            externalSessionId: 'sess-day-07',
+            seq: 0,
+            contentHash: 'h-day-07',
+            capturedAt: '2026-12-07T04:00:00.000Z',
+            messages: [{ role: 'user', content: '12月7日开发' }],
+            redactionMeta: { totalHits: 0, ruleCounts: {} },
+          },
+          {
+            source: 'workbuddy',
+            externalSessionId: 'sess-day-08',
+            seq: 0,
+            contentHash: 'h-day-08',
+            capturedAt: '2026-12-07T16:30:00.000Z',
+            messages: [{ role: 'user', content: '12月8日凌晨笔记' }],
+            redactionMeta: { totalHits: 0, ruleCounts: {} },
+          },
+        ],
+      }),
+    });
+    expect(ingestRes.status).toBe(200);
+
+    // 日历汇总应准确归入 2026-12-08 / 2026-12-07 / 2026-12-06 各自 1 段待蒸馏
+    const calBeforeRes = await app.request('/api/briefings/calendar');
+    expect(calBeforeRes.status).toBe(200);
+    const calBefore = await calBeforeRes.json();
+    expect(calBefore.days).toEqual([
+      {
+        date: '2026-12-08',
+        hasBriefing: false,
+        briefingStatus: null,
+        cardCount: 0,
+        pendingCardCount: 0,
+        pendingSegmentCount: 1,
+      },
+      {
+        date: '2026-12-07',
+        hasBriefing: false,
+        briefingStatus: null,
+        cardCount: 0,
+        pendingCardCount: 0,
+        pendingSegmentCount: 1,
+      },
+      {
+        date: '2026-12-06',
+        hasBriefing: false,
+        briefingStatus: null,
+        cardCount: 0,
+        pendingCardCount: 0,
+        pendingSegmentCount: 1,
+      },
+    ]);
+
+    // 仅蒸馏 2026-12-08：只能消费掉 workbuddy 那 1 段，12-06 与 12-07 必须保持 pending
+    const gen08Res = await app.request('/api/briefings/generate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ date: '2026-12-08' }),
+    });
+    expect(gen08Res.status).toBe(200);
+    const gen08 = await gen08Res.json();
+    expect(gen08.processedSegmentCount).toBe(1);
+    expect(gen08.generatedCardCount).toBe(1);
+
+    // 再单独蒸馏 2026-12-07：只能消费掉 trae 那 1 段，12-06 仍保持 pending
+    const gen07Res = await app.request('/api/briefings/generate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ date: '2026-12-07' }),
+    });
+    expect(gen07Res.status).toBe(200);
+    const gen07 = await gen07Res.json();
+    expect(gen07.processedSegmentCount).toBe(1);
+
+    const rowsAfter = dbHandle.db.select().from(rawSessionSegments).all();
+    const byExt = Object.fromEntries(
+      rowsAfter.map((r) => [r.externalSessionId, r.inboxStatus]),
+    );
+    expect(byExt['sess-day-08']).toBe('done');
+    expect(byExt['sess-day-07']).toBe('done');
+    expect(byExt['sess-day-06']).toBe('pending');
+
+    const calAfterRes = await app.request('/api/briefings/calendar');
+    const calAfter = await calAfterRes.json();
+    expect(calAfter.days[0]).toMatchObject({
+      date: '2026-12-08',
+      hasBriefing: true,
+      cardCount: 1,
+      pendingCardCount: 1,
+      pendingSegmentCount: 0,
+    });
+    expect(calAfter.days[1]).toMatchObject({
+      date: '2026-12-07',
+      hasBriefing: true,
+      cardCount: 1,
+      pendingCardCount: 1,
+      pendingSegmentCount: 0,
+    });
+    expect(calAfter.days[2]).toMatchObject({
+      date: '2026-12-06',
+      hasBriefing: false,
+      pendingSegmentCount: 1,
+    });
   });
 });

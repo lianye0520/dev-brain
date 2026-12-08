@@ -10,6 +10,7 @@ import type {
   AgentRun,
   AgentRunType,
   AppSettings,
+  BriefingCalendarResponse,
   CardCategory,
   CardRewriteRequest,
   CardRewriteResponse,
@@ -121,6 +122,14 @@ export class DevBrainApiClient {
   getLatestBriefing() {
     return this.request<{ briefing: DailyBriefing | null }>(
       '/api/briefings/latest',
+    );
+  }
+
+  /** 查询各自然日的简报与未蒸馏会话统计，驱动日历按日切换 */
+  getBriefingCalendar(limit?: number) {
+    const suffix = limit !== undefined ? `?limit=${limit}` : '';
+    return this.request<BriefingCalendarResponse>(
+      `/api/briefings/calendar${suffix}`,
     );
   }
 

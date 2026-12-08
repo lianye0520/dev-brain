@@ -263,7 +263,7 @@ describe('Inbox persistent lease state machine', () => {
         seq: 0,
         contentHash: 'h-conc-1',
         projectName: 'worker-pool',
-        capturedAt: new Date(Date.now() - 5000).toISOString(),
+        capturedAt: '2026-12-08T01:00:00.000Z',
         messages: [{ role: 'user', content: '防止两个 Worker 重复蒸馏' }],
         redactionMeta: { totalHits: 0, ruleCounts: {} },
       },
@@ -322,8 +322,13 @@ describe('Inbox persistent lease state machine', () => {
     });
 
     // 两个独立 Orchestrator 实例不共享内存锁，完全依赖 SQLite 持久化租约协同
-    const orchestratorA = new AgentOrchestrator(repo, wikiStore, gatewayA);
-    const orchestratorB = new AgentOrchestrator(repo, wikiStore, gatewayB);
+    const fixedNow = new Date('2026-12-08T09:00:00.000Z');
+    const orchestratorA = new AgentOrchestrator(repo, wikiStore, gatewayA, {
+      now: () => fixedNow,
+    });
+    const orchestratorB = new AgentOrchestrator(repo, wikiStore, gatewayB, {
+      now: () => fixedNow,
+    });
 
     const runA = orchestratorA.generateDailyBriefing('local', '2026-12-08');
     await gateStarted;

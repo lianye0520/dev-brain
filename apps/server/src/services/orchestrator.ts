@@ -27,6 +27,10 @@ import {
   type ServerRepository,
 } from '../db/repositories.js';
 import { ConflictError, NotFoundError } from '../errors.js';
+import {
+  formatDateInTimezone,
+  getDayBoundsInTimezone,
+} from '../scheduler/scheduler.js';
 import type { WikiStore } from '../wiki/wiki-store.js';
 
 /** 蒸馏触发返回结构 */
@@ -93,11 +97,19 @@ export class AgentOrchestrator {
     this.distillInFlight = true;
     try {
       const now = this.getNow();
-      const targetDate = briefingDate ?? formatLocalDate(now);
+      const settings = this.repo.getSettings(userId);
+      const timezone = settings.schedule.timezone;
+      const targetDate = briefingDate ?? formatDateInTimezone(now, timezone);
+      const { fromIso, toExclusiveIso } = getDayBoundsInTimezone(
+        targetDate,
+        timezone,
+      );
       const runStartedAt = now.toISOString();
       const startedMs = Date.now();
 
       const leased = this.repo.leaseUndistilledSegments(userId, {
+        fromIso,
+        toExclusiveIso,
         upToIso: runStartedAt,
         nowIso: runStartedAt,
         leaseTtlMs: this.leaseTtlMs,
@@ -161,7 +173,6 @@ export class AgentOrchestrator {
             messages: s.messages!,
           }));
 
-        const settings = this.repo.getSettings(userId);
         const result = await this.pipeline.run({
           briefingDate: targetDate,
           segments: distillInput,
@@ -431,11 +442,4 @@ export class AgentOrchestrator {
       },
     };
   }
-}
-
-function formatLocalDate(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
 }

@@ -133,3 +133,23 @@ export const SubmitReviewRequestSchema = z.object({
   decisions: z.array(CardReviewDecisionSchema).optional(),
 });
 export type SubmitReviewRequest = z.infer<typeof SubmitReviewRequestSchema>;
+
+/** 简报日历单个自然日的活跃与待办汇总（供顶部日历快捷条展示） */
+export const BriefingCalendarDaySchema = z.object({
+  date: DateStringSchema,
+  hasBriefing: z.boolean(),
+  briefingStatus: BriefingStatusSchema.nullable(),
+  cardCount: z.number().int().min(0),
+  pendingCardCount: z.number().int().min(0),
+  pendingSegmentCount: z.number().int().min(0),
+});
+export type BriefingCalendarDay = z.infer<typeof BriefingCalendarDaySchema>;
+
+/** GET /api/briefings/calendar 响应结构 */
+export const BriefingCalendarResponseSchema = z.object({
+  timezone: z.string(),
+  days: z.array(BriefingCalendarDaySchema),
+});
+export type BriefingCalendarResponse = z.infer<
+  typeof BriefingCalendarResponseSchema
+>;

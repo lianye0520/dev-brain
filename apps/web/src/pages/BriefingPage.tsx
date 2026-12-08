@@ -16,6 +16,7 @@ import {
 } from '@phosphor-icons/react';
 import type {
   AppSettings,
+  BriefingCalendarDay,
   DailyBriefing,
   DraftCard,
   KnowledgeCategoryConfig,
@@ -49,6 +50,7 @@ export function BriefingPage({
   const [selectedDate, setSelectedDate] = useState<string>(() =>
     getTodayDateString(),
   );
+  const [calendarDays, setCalendarDays] = useState<BriefingCalendarDay[]>([]);
   const [briefing, setBriefing] = useState<DailyBriefing | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [loading, setLoading] = useState(true);
@@ -58,11 +60,23 @@ export function BriefingPage({
   const [compileResult, setCompileResult] =
     useState<SubmitReviewApiResponse | null>(null);
 
+  const refreshCalendar = useCallback(async () => {
+    try {
+      const res = await client.getBriefingCalendar(14);
+      setCalendarDays(res.days);
+    } catch {
+      // 日历快捷条仅作辅助导航，失败时不打断主流程
+    }
+  }, [client]);
+
   const loadLatest = useCallback(async () => {
     setLoading(true);
     setStatusFilter('all');
     try {
-      const res = await client.getLatestBriefing();
+      const [res] = await Promise.all([
+        client.getLatestBriefing(),
+        refreshCalendar(),
+      ]);
       setBriefing(res.briefing);
       if (res.briefing) {
         setSelectedDate(res.briefing.briefingDate);
@@ -77,7 +91,7 @@ export function BriefingPage({
     } finally {
       setLoading(false);
     }
-  }, [client, onNotify]);
+  }, [client, onNotify, refreshCalendar]);
 
   const loadByDate = useCallback(
     async (dateStr: string) => {
@@ -114,15 +128,16 @@ export function BriefingPage({
       const res = await client.generateBriefing(selectedDate);
       setBriefing(res.briefing);
       setStatusFilter('all');
+      void refreshCalendar();
       if (res.processedSegmentCount === 0) {
         onNotify({
           type: 'success',
-          message: '当前没有新的未蒸馏会话增量。',
+          message: `${selectedDate} 暂无新的未蒸馏会话。`,
         });
       } else {
         onNotify({
           type: 'success',
-          message: `已处理 ${res.processedSegmentCount} 段采集增量，新生成 ${res.generatedCardCount} 张待审卡片。`,
+          message: `已处理 ${selectedDate} 的 ${res.processedSegmentCount} 段对话，新生成 ${res.generatedCardCount} 张待审卡片。`,
         });
       }
     } catch (err) {
@@ -143,6 +158,7 @@ export function BriefingPage({
     try {
       const res = await client.updateCard(cardId, patch);
       setBriefing(res.briefing);
+      void refreshCalendar();
       // 编辑详情保存时给出明确提示；单纯勾选入库/丢弃保留即时视觉状态切换不刷屏
       if (
         patch.title !== undefined ||
@@ -170,6 +186,7 @@ export function BriefingPage({
     try {
       const res = await client.submitReview(briefing.id, {});
       setBriefing(res.briefing);
+      void refreshCalendar();
       if (res.compiled) {
         setCompileResult(res);
         onNotify({
@@ -191,6 +208,10 @@ export function BriefingPage({
       setSubmitting(false);
     }
   }
+
+  const todayDate = getTodayDateString();
+  const isSelectedToday = selectedDate === todayDate;
+  const selectedCalendarDay = calendarDays.find((d) => d.date === selectedDate);
 
   const cards = briefing?.cards ?? [];
   const pendingCount = cards.filter((c) => c.reviewStatus === 'pending').length;
@@ -260,10 +281,68 @@ export function BriefingPage({
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs sm:text-sm font-medium text-white shadow-xs hover:bg-emerald-800 active:scale-[0.98] transition disabled:opacity-60 cursor-pointer"
           >
             <Sparkle size={16} weight="fill" />
-            {generating ? '正在蒸馏...' : '立即生成今日简报'}
+            {generating
+              ? '正在蒸馏...'
+              : isSelectedToday
+                ? '生成今日简报'
+                : `生成 ${selectedDate.slice(5)} 简报`}
           </button>
         </div>
       </div>
+
+      {/* 按天活跃日历快捷条：清晰列出已有简报或待蒸馏对话的日期，点击按天切换 */}
+      {calendarDays.length > 0 && (
+        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          {calendarDays.map((day) => {
+            const active = day.date === selectedDate;
+            const dateLabel = day.date.slice(5);
+            return (
+              <button
+                key={day.date}
+                type="button"
+                onClick={() => {
+                  setSelectedDate(day.date);
+                  void loadByDate(day.date);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium shrink-0 transition cursor-pointer tabular-nums ${
+                  active
+                    ? 'bg-zinc-900 text-white border-zinc-900 shadow-xs'
+                    : 'bg-white text-zinc-700 border-zinc-200/90 hover:bg-zinc-50 hover:text-zinc-950'
+                }`}
+              >
+                <span>{dateLabel}</span>
+                {day.pendingSegmentCount > 0 ? (
+                  <span
+                    className={`inline-flex items-center gap-1 text-[11px] ${
+                      active ? 'text-amber-300' : 'text-amber-700'
+                    }`}
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                    待蒸馏 {day.pendingSegmentCount}
+                  </span>
+                ) : day.pendingCardCount > 0 ? (
+                  <span
+                    className={`inline-flex items-center gap-1 text-[11px] ${
+                      active ? 'text-emerald-300' : 'text-emerald-700'
+                    }`}
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                    {day.pendingCardCount} 待审
+                  </span>
+                ) : day.hasBriefing ? (
+                  <span
+                    className={`text-[11px] ${
+                      active ? 'text-zinc-300' : 'text-zinc-400'
+                    }`}
+                  >
+                    {day.cardCount} 卡
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* 编译成功后的 Git Commit 回执卡片 */}
       {compileResult?.compiled && compileResult.commitHash && (
@@ -314,7 +393,9 @@ export function BriefingPage({
             {selectedDate} 还没有生成简报
           </p>
           <p className="text-xs text-zinc-500 mt-1.5 max-w-md mx-auto leading-relaxed">
-            确保本地采集器已同步 Codex / Gemini 日志，或者去「快捷投喂」贴一条学习笔记，然后点击右上角「立即生成今日简报」。
+            {selectedCalendarDay && selectedCalendarDay.pendingSegmentCount > 0
+              ? `${selectedDate} 已采集 ${selectedCalendarDay.pendingSegmentCount} 段对话，点击右上角「生成 ${selectedDate.slice(5)} 简报」即可单独蒸馏这一天。`
+              : '确保本地采集器已同步 Codex / Gemini / Trae CN / WorkBuddy 日志，或者去「快捷投喂」贴一条学习笔记，然后点击右上角生成这一天的简报。'}
           </p>
         </div>
       ) : (

@@ -226,4 +226,36 @@ describe('DevBrainApiClient', () => {
     expect(probe.agents[0]?.source).toBe('trae');
     expect(probe.agents[0]?.status).toBe('detected_unwatched');
   });
+
+  it('calls GET /api/briefings/calendar with limit query param', async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      expect(String(input)).toBe('/api/briefings/calendar?limit=14');
+      return new Response(
+        JSON.stringify({
+          timezone: 'Asia/Shanghai',
+          days: [
+            {
+              date: '2026-12-08',
+              hasBriefing: true,
+              briefingStatus: 'ready_for_review',
+              cardCount: 5,
+              pendingCardCount: 5,
+              pendingSegmentCount: 0,
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    };
+
+    const client = new DevBrainApiClient(
+      () => ({ serverUrl: '', accessToken: '' }),
+      { fetcher: mockFetch },
+    );
+
+    const cal = await client.getBriefingCalendar(14);
+    expect(cal.timezone).toBe('Asia/Shanghai');
+    expect(cal.days).toHaveLength(1);
+    expect(cal.days[0]?.date).toBe('2026-12-08');
+  });
 });

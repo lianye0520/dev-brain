@@ -13,8 +13,10 @@ import {
   desc,
   eq,
   gt,
+  gte,
   inArray,
   isNull,
+  lt,
   lte,
   or,
 } from 'drizzle-orm';
@@ -29,6 +31,7 @@ import {
   type AgentRunType,
   type AgentSource,
   type AppSettings,
+  type BriefingCalendarDay,
   type BriefingStatus,
   type CardCategory,
   type CardReviewDecision,
@@ -218,6 +221,8 @@ export class ServerRepository {
   leaseUndistilledSegments(
     userId: string,
     options: {
+      fromIso?: string;
+      toExclusiveIso?: string;
       upToIso?: string;
       nowIso?: string;
       leaseTtlMs?: number;
@@ -249,6 +254,15 @@ export class ServerRepository {
           ),
         ),
       ];
+      // 按自然日严格框定捕获时间窗口，防止历史漏扫会话被混入当天简报
+      if (options.fromIso) {
+        claimConditions.push(gte(rawSessionSegments.capturedAt, options.fromIso));
+      }
+      if (options.toExclusiveIso) {
+        claimConditions.push(
+          lt(rawSessionSegments.capturedAt, options.toExclusiveIso),
+        );
+      }
       if (options.upToIso) {
         claimConditions.push(lte(rawSessionSegments.capturedAt, options.upToIso));
       }
@@ -270,6 +284,21 @@ export class ServerRepository {
           eq(rawSessionSegments.inboxStatus, 'leased'),
           gt(rawSessionSegments.leasedUntil, nowIso),
         ];
+        if (options.fromIso) {
+          activeConditions.push(
+            gte(rawSessionSegments.capturedAt, options.fromIso),
+          );
+        }
+        if (options.toExclusiveIso) {
+          activeConditions.push(
+            lt(rawSessionSegments.capturedAt, options.toExclusiveIso),
+          );
+        }
+        if (options.upToIso) {
+          activeConditions.push(
+            lte(rawSessionSegments.capturedAt, options.upToIso),
+          );
+        }
         if (sourceFilter) {
           activeConditions.push(inArray(rawSessionSegments.source, sourceFilter));
         }
@@ -688,6 +717,98 @@ export class ServerRepository {
 
       return resetRows.map((r) => r.id);
     });
+  }
+
+  /**
+   * 汇总各自然日的简报状态、待审/总卡片数与尚未蒸馏的会话分段数，按日期倒序返回。
+   */
+  listBriefingCalendarDays(
+    userId: string,
+    formatDate: (date: Date) => string,
+    limit = 30,
+  ): BriefingCalendarDay[] {
+    const dayMap = new Map<string, BriefingCalendarDay>();
+    const ensureDay = (dateStr: string): BriefingCalendarDay => {
+      let existing = dayMap.get(dateStr);
+      if (!existing) {
+        existing = {
+          date: dateStr,
+          hasBriefing: false,
+          briefingStatus: null,
+          cardCount: 0,
+          pendingCardCount: 0,
+          pendingSegmentCount: 0,
+        };
+        dayMap.set(dateStr, existing);
+      }
+      return existing;
+    };
+
+    const cardRows = this.db
+      .select({
+        briefingId: draftCards.briefingId,
+        reviewStatus: draftCards.reviewStatus,
+      })
+      .from(draftCards)
+      .where(eq(draftCards.userId, userId))
+      .all();
+
+    const countsByBriefingId = new Map<
+      string,
+      { total: number; pending: number }
+    >();
+    for (const card of cardRows) {
+      const counts = countsByBriefingId.get(card.briefingId) ?? {
+        total: 0,
+        pending: 0,
+      };
+      counts.total += 1;
+      if (card.reviewStatus === 'pending') {
+        counts.pending += 1;
+      }
+      countsByBriefingId.set(card.briefingId, counts);
+    }
+
+    const briefingRows = this.db
+      .select({
+        id: dailyBriefings.id,
+        briefingDate: dailyBriefings.briefingDate,
+        status: dailyBriefings.status,
+      })
+      .from(dailyBriefings)
+      .where(eq(dailyBriefings.userId, userId))
+      .all();
+
+    for (const row of briefingRows) {
+      const entry = ensureDay(row.briefingDate);
+      const counts = countsByBriefingId.get(row.id);
+      entry.hasBriefing = true;
+      entry.briefingStatus = row.status as BriefingStatus;
+      entry.cardCount = counts?.total ?? 0;
+      entry.pendingCardCount = counts?.pending ?? 0;
+    }
+
+    const pendingSegmentRows = this.db
+      .select({ capturedAt: rawSessionSegments.capturedAt })
+      .from(rawSessionSegments)
+      .where(
+        and(
+          eq(rawSessionSegments.userId, userId),
+          isNull(rawSessionSegments.distilledAt),
+        ),
+      )
+      .all();
+
+    for (const seg of pendingSegmentRows) {
+      const parsedDate = new Date(seg.capturedAt);
+      if (Number.isNaN(parsedDate.getTime())) continue;
+      const entry = ensureDay(formatDate(parsedDate));
+      entry.pendingSegmentCount += 1;
+    }
+
+    return [...dayMap.values()]
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, limit);
   }
 
   /** 读取系统配置（若尚未保存则返回带默认值的完整结构，并附带采集器最近心跳状态） */

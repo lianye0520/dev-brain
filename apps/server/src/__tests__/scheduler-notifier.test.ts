@@ -30,6 +30,7 @@ import { dispatchNotification } from '../notifiers/notifiers.js';
 import {
   DevBrainScheduler,
   formatDateInTimezone,
+  getDayBoundsInTimezone,
   validateScheduleConfig,
 } from '../scheduler/scheduler.js';
 import { AgentOrchestrator } from '../services/orchestrator.js';
@@ -123,8 +124,10 @@ async function setupHarness(customFetcher?: typeof fetch) {
   await wikiStore.init();
 
   const gateway = new MockDistillGateway();
-  const orchestrator = new AgentOrchestrator(repo, wikiStore, gateway);
   const fixedNow = new Date('2026-12-07T14:00:00.000Z'); // Asia/Shanghai 22:00
+  const orchestrator = new AgentOrchestrator(repo, wikiStore, gateway, {
+    now: () => fixedNow,
+  });
   const scheduler = new DevBrainScheduler({
     userId: config.defaultUserId,
     repo,
@@ -323,6 +326,15 @@ describe('DevBrainScheduler & Settings API', () => {
       'Asia/Shanghai',
     );
     expect(dateStr).toBe('2026-12-08');
+
+    expect(getDayBoundsInTimezone('2026-12-08', 'Asia/Shanghai')).toEqual({
+      fromIso: '2026-12-07T16:00:00.000Z',
+      toExclusiveIso: '2026-12-08T16:00:00.000Z',
+    });
+    expect(getDayBoundsInTimezone('2026-12-08', 'UTC')).toEqual({
+      fromIso: '2026-12-08T00:00:00.000Z',
+      toExclusiveIso: '2026-12-09T00:00:00.000Z',
+    });
   });
 
   it('distills segments, sends reminder once for pending cards, prevents duplicate push, and re-notifies after reopen', async () => {
@@ -361,7 +373,7 @@ describe('DevBrainScheduler & Settings API', () => {
     expect(noBriefing.sent).toBe(false);
     expect(noBriefing.reason).toBe('no_briefing');
 
-    // 写入一条未蒸馏记录并触发自动蒸馏（capturedAt 须早于当前 UTC 水位线）
+    // 写入一条 2026-12-07（Asia/Shanghai）当天的未蒸馏记录并触发自动蒸馏
     repo.ingestSegments('local', [
       {
         source: 'gemini',
@@ -369,7 +381,7 @@ describe('DevBrainScheduler & Settings API', () => {
         seq: 1,
         contentHash: 'hash-sched-1',
         projectName: 'dev-brain',
-        capturedAt: new Date(Date.now() - 3_600_000).toISOString(),
+        capturedAt: '2026-12-07T10:00:00.000Z',
         messages: [
           { role: 'user', content: '帮我做定时调度器' },
           { role: 'assistant', content: '已设计 node-cron + notifiedAt 防重复提醒。' },
