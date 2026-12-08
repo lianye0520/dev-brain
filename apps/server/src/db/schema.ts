@@ -13,8 +13,10 @@ import {
 } from 'drizzle-orm/sqlite-core';
 
 /**
- * 1. 采集到的会话增量段表（Append-only）。
+ * 1. 采集到的会话增量段表（Append-only + Inbox 持久化租约状态机）。
  * - 通过 (user_id, source, external_session_id, content_hash) 唯一索引保证重复上报幂等。
+ * - inbox_status 维护 `pending -> leased -> done` 租约状态流转，配合 lease_token 与 leased_until
+ *   防止定时调度与手动触发并发重入，并在异常宕机时靠重启清理或 TTL 过期自动恢复。
  * - raw_payload 为可空字段：蒸馏流水线处理完成后会主动清空正文，防止源码与内部细节长期滞留库中。
  */
 export const rawSessionSegments = sqliteTable(
@@ -30,6 +32,9 @@ export const rawSessionSegments = sqliteTable(
     capturedAt: text('captured_at').notNull(),
     rawPayload: text('raw_payload'),
     redactionMetaJson: text('redaction_meta_json').notNull(),
+    inboxStatus: text('inbox_status').notNull().default('pending'),
+    leaseToken: text('lease_token'),
+    leasedUntil: text('leased_until'),
     distilledAt: text('distilled_at'),
     createdAt: text('created_at').notNull(),
   },
@@ -43,6 +48,12 @@ export const rawSessionSegments = sqliteTable(
     index('idx_raw_segments_watermark').on(
       table.userId,
       table.distilledAt,
+      table.capturedAt,
+    ),
+    index('idx_raw_segments_inbox_lease').on(
+      table.userId,
+      table.inboxStatus,
+      table.leasedUntil,
       table.capturedAt,
     ),
   ],

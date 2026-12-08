@@ -34,6 +34,14 @@ async function main(): Promise<void> {
       `[devbrain-server] marked ${cleanedRuns} orphaned running agent run(s) as failed after restart`,
     );
   }
+  const releasedSegments = repo.releaseOrphanedLeasedSegments(
+    config.defaultUserId,
+  );
+  if (releasedSegments > 0) {
+    console.warn(
+      `[devbrain-server] released ${releasedSegments} orphaned leased inbox segment(s) back to pending after restart`,
+    );
+  }
 
   const wikiStore = new WikiStore(
     config.wikiDir,

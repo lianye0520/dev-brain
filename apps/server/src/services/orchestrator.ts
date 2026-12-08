@@ -21,7 +21,10 @@ import type {
   DailyBriefing,
   SubmitReviewRequest,
 } from '@devbrain/shared';
-import type { ServerRepository } from '../db/repositories.js';
+import {
+  DEFAULT_SEGMENT_LEASE_TTL_MS,
+  type ServerRepository,
+} from '../db/repositories.js';
 import { ConflictError, NotFoundError } from '../errors.js';
 import type { WikiStore } from '../wiki/wiki-store.js';
 
@@ -43,6 +46,11 @@ export interface SubmitReviewResult {
   briefing: DailyBriefing;
 }
 
+export interface OrchestratorOptions {
+  leaseTtlMs?: number;
+  now?: () => Date;
+}
+
 /**
  * 负责协调蒸馏、Wiki 编译与运行追踪记录的核心编排服务。
  */
@@ -51,21 +59,26 @@ export class AgentOrchestrator {
   private compileInFlight = false;
   private readonly pipeline: DistillationPipeline;
   private readonly compilerAgent: WikiCompilerAgent;
+  private readonly leaseTtlMs: number;
+  private readonly getNow: () => Date;
 
   constructor(
     private readonly repo: ServerRepository,
     private readonly wikiStore: WikiStore,
     private readonly llmGateway: LlmGateway,
+    options: OrchestratorOptions = {},
   ) {
     this.pipeline = new DistillationPipeline(llmGateway);
     this.compilerAgent = new WikiCompilerAgent(llmGateway);
+    this.leaseTtlMs = options.leaseTtlMs ?? DEFAULT_SEGMENT_LEASE_TTL_MS;
+    this.getNow = options.now ?? (() => new Date());
   }
 
   /**
    * 触发一次每日简报蒸馏：
-   * - 按滚动水位线拉取所有 distilled_at IS NULL 的会话增量段；
-   * - 成功后更新跨批次会话摘要、把新卡片追加进目标日期简报，并立即清空 raw_payload；
-   * - 失败时保留原始增量段与 raw_payload，方便修复后直接重试。
+   * - 按滚动水位线以持久化租约状态机（pending -> leased）原子领单，防止与定时调度或另一 Worker 并发重入；
+   * - 成功后以 lease_token 校验完结（leased -> done），写回会话摘要、追加草稿卡片并清空 raw_payload；
+   * - 失败时立即释放租约（leased -> pending）并保留 raw_payload，方便修复后直接重试。
    */
   async generateDailyBriefing(
     userId: string,
@@ -77,18 +90,28 @@ export class AgentOrchestrator {
 
     this.distillInFlight = true;
     try {
-      const targetDate = briefingDate ?? formatLocalDate(new Date());
-      const runStartedAt = new Date().toISOString();
+      const now = this.getNow();
+      const targetDate = briefingDate ?? formatLocalDate(now);
+      const runStartedAt = now.toISOString();
       const startedMs = Date.now();
 
-      const segments = this.repo.listUndistilledSegments(userId, runStartedAt);
-      const existingBriefing = this.repo.createOrGetBriefing(
-        userId,
-        targetDate,
-        'empty',
-      );
+      const leased = this.repo.leaseUndistilledSegments(userId, {
+        upToIso: runStartedAt,
+        nowIso: runStartedAt,
+        leaseTtlMs: this.leaseTtlMs,
+      });
 
-      if (segments.length === 0) {
+      if (leased.segments.length === 0) {
+        if (leased.activeLeasedCount > 0) {
+          throw new ConflictError(
+            'Pending segments are currently leased by another distillation run',
+          );
+        }
+        const existingBriefing = this.repo.createOrGetBriefing(
+          userId,
+          targetDate,
+          'empty',
+        );
         return {
           briefing: this.repo.getBriefingById(userId, existingBriefing.id)!,
           generatedCardCount: 0,
@@ -96,6 +119,14 @@ export class AgentOrchestrator {
           run: null,
         };
       }
+
+      const segments = leased.segments;
+      const claimedSegmentIds = segments.map((s) => s.id);
+      const existingBriefing = this.repo.createOrGetBriefing(
+        userId,
+        targetDate,
+        'empty',
+      );
 
       const run = this.repo.createAgentRun({
         userId,
@@ -176,10 +207,12 @@ export class AgentOrchestrator {
           );
         }
 
-        // 蒸馏入卡成功后，立刻清空服务端数据库中对应的原始对话正文 raw_payload
-        this.repo.markSegmentsDistilledAndPurgePayload(
+        // 蒸馏入卡成功后，凭借 Fencing Token 完结租约（leased -> done）并清空 raw_payload
+        this.repo.completeLeasedSegments(
           userId,
-          result.processedSegmentIds,
+          leased.leaseToken,
+          claimedSegmentIds,
+          this.getNow().toISOString(),
         );
 
         const finishedRun = this.repo.finishAgentRun(run.id, {
@@ -196,6 +229,8 @@ export class AgentOrchestrator {
           run: finishedRun,
         };
       } catch (error) {
+        // 蒸馏失败时立即释放本轮所持租约（leased -> pending），完整保留 raw_payload 以便重试
+        this.repo.releaseLeasedSegments(userId, leased.leaseToken);
         this.repo.finishAgentRun(run.id, {
           status: 'failed',
           totalInputTokens: 0,

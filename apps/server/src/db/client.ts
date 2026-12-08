@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS raw_session_segments (
   captured_at TEXT NOT NULL,
   raw_payload TEXT,
   redaction_meta_json TEXT NOT NULL,
+  inbox_status TEXT NOT NULL DEFAULT 'pending',
+  lease_token TEXT,
+  leased_until TEXT,
   distilled_at TEXT,
   created_at TEXT NOT NULL
 );
@@ -148,6 +151,7 @@ export function createDatabase(dbPath: string): DatabaseHandle {
   sqlite.pragma('journal_mode = WAL');
   sqlite.pragma('foreign_keys = ON');
   sqlite.exec(BOOTSTRAP_SQL);
+  migrateRawSessionSegmentsLeaseColumns(sqlite);
 
   const db = drizzle(sqlite, { schema });
 
@@ -158,4 +162,47 @@ export function createDatabase(dbPath: string): DatabaseHandle {
       sqlite.close();
     },
   };
+}
+
+/**
+ * 对旧版 SQLite 数据库执行幂等列迁移，补齐 Inbox 持久化租约状态机字段与索引：
+ * - 先通过 PRAGMA table_info 检查缺失列后再 ALTER TABLE；
+ * - 再把历史已蒸馏（distilled_at IS NOT NULL）的数据回填为 inbox_status='done'；
+ * - 最后创建复合租约索引（确保在旧库列补齐后再建索引）。
+ */
+function migrateRawSessionSegmentsLeaseColumns(
+  sqlite: Database.Database,
+): void {
+  const columns = sqlite
+    .prepare('PRAGMA table_info(raw_session_segments)')
+    .all() as Array<{ name: string }>;
+  const existingNames = new Set(columns.map((c) => c.name));
+
+  if (!existingNames.has('inbox_status')) {
+    sqlite.exec(
+      "ALTER TABLE raw_session_segments ADD COLUMN inbox_status TEXT NOT NULL DEFAULT 'pending'",
+    );
+  }
+  if (!existingNames.has('lease_token')) {
+    sqlite.exec(
+      'ALTER TABLE raw_session_segments ADD COLUMN lease_token TEXT',
+    );
+  }
+  if (!existingNames.has('leased_until')) {
+    sqlite.exec(
+      'ALTER TABLE raw_session_segments ADD COLUMN leased_until TEXT',
+    );
+  }
+
+  sqlite.exec(`
+    UPDATE raw_session_segments
+    SET inbox_status = 'done',
+        lease_token = NULL,
+        leased_until = NULL
+    WHERE distilled_at IS NOT NULL
+      AND inbox_status != 'done';
+
+    CREATE INDEX IF NOT EXISTS idx_raw_segments_inbox_lease
+      ON raw_session_segments (user_id, inbox_status, leased_until, captured_at);
+  `);
 }

@@ -7,7 +7,17 @@
  * 4. 系统配置与采集器在线心跳持久化。
  */
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNull, lte } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  lte,
+  or,
+} from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import {
   AppSettingsSchema,
@@ -51,6 +61,12 @@ import {
 const SETTINGS_KEY_APP = 'app_settings';
 const SETTINGS_KEY_COLLECTOR_STATUS = 'collector_status';
 
+/** 会话增量段的 Inbox 持久化租约状态 */
+export type SegmentInboxStatus = 'pending' | 'leased' | 'done';
+
+/** 默认租约有效期（15 分钟）：兼顾多切片慢模型蒸馏耗时与异常宕机后的自动回收 */
+export const DEFAULT_SEGMENT_LEASE_TTL_MS = 15 * 60_000;
+
 /** 未蒸馏增量段的内部读取结构 */
 export interface StoredSessionSegment {
   id: string;
@@ -63,8 +79,19 @@ export interface StoredSessionSegment {
   capturedAt: string;
   messages: SessionMessage[] | null;
   redactionMeta: RedactionMeta;
+  inboxStatus: SegmentInboxStatus;
+  leaseToken: string | null;
+  leasedUntil: string | null;
   distilledAt: string | null;
   createdAt: string;
+}
+
+/** 原子领单结果 */
+export interface LeaseSegmentsResult {
+  leaseToken: string;
+  leasedUntil: string | null;
+  segments: StoredSessionSegment[];
+  activeLeasedCount: number;
 }
 
 /** 创建草稿卡片的入参 */
@@ -132,6 +159,9 @@ export class ServerRepository {
             capturedAt: seg.capturedAt,
             rawPayload: JSON.stringify(seg.messages),
             redactionMetaJson: JSON.stringify(seg.redactionMeta),
+            inboxStatus: 'pending',
+            leaseToken: null,
+            leasedUntil: null,
             distilledAt: null,
             createdAt: now,
           })
@@ -174,22 +204,206 @@ export class ServerRepository {
       .orderBy(asc(rawSessionSegments.capturedAt), asc(rawSessionSegments.seq))
       .all();
 
-    return rows.map((row) => ({
-      id: row.id,
-      userId: row.userId,
-      source: row.source as SessionSource,
-      externalSessionId: row.externalSessionId,
-      seq: row.seq,
-      contentHash: row.contentHash,
-      projectName: row.projectName,
-      capturedAt: row.capturedAt,
-      messages: row.rawPayload
-        ? (JSON.parse(row.rawPayload) as SessionMessage[])
-        : null,
-      redactionMeta: JSON.parse(row.redactionMetaJson) as RedactionMeta,
-      distilledAt: row.distilledAt,
-      createdAt: row.createdAt,
-    }));
+    return rows.map((row) => this.mapSessionSegmentRow(row));
+  }
+
+  /**
+   * 原子领单（Inbox 状态机 `pending -> leased`）：
+   * 在单个 SQLite 事务中领取所有未蒸馏的待处理段（包含 `pending` 及租约已过期的 `leased`），
+   * 写入唯一 Fencing Token（lease_token）与过期时间（leased_until）。
+   * 若当前无可领单记录，还会统计尚未过期的活跃租约数 activeLeasedCount，供上层区分“无新增量”与“并发占用”。
+   */
+  leaseUndistilledSegments(
+    userId: string,
+    options: {
+      upToIso?: string;
+      nowIso?: string;
+      leaseTtlMs?: number;
+    } = {},
+  ): LeaseSegmentsResult {
+    const nowIso = options.nowIso ?? new Date().toISOString();
+    const ttlMs = options.leaseTtlMs ?? DEFAULT_SEGMENT_LEASE_TTL_MS;
+    const nowMs = Date.parse(nowIso);
+    const leasedUntil = new Date(
+      (Number.isNaN(nowMs) ? Date.now() : nowMs) + ttlMs,
+    ).toISOString();
+    const leaseToken = crypto.randomUUID();
+
+    return this.db.transaction((tx) => {
+      const claimConditions = [
+        eq(rawSessionSegments.userId, userId),
+        isNull(rawSessionSegments.distilledAt),
+        or(
+          eq(rawSessionSegments.inboxStatus, 'pending'),
+          and(
+            eq(rawSessionSegments.inboxStatus, 'leased'),
+            or(
+              isNull(rawSessionSegments.leasedUntil),
+              lte(rawSessionSegments.leasedUntil, nowIso),
+            ),
+          ),
+        ),
+      ];
+      if (options.upToIso) {
+        claimConditions.push(lte(rawSessionSegments.capturedAt, options.upToIso));
+      }
+
+      const candidates = tx
+        .select()
+        .from(rawSessionSegments)
+        .where(and(...claimConditions))
+        .orderBy(asc(rawSessionSegments.capturedAt), asc(rawSessionSegments.seq))
+        .all();
+
+      if (candidates.length === 0) {
+        const activeRows = tx
+          .select({ id: rawSessionSegments.id })
+          .from(rawSessionSegments)
+          .where(
+            and(
+              eq(rawSessionSegments.userId, userId),
+              isNull(rawSessionSegments.distilledAt),
+              eq(rawSessionSegments.inboxStatus, 'leased'),
+              gt(rawSessionSegments.leasedUntil, nowIso),
+            ),
+          )
+          .all();
+
+        return {
+          leaseToken,
+          leasedUntil: null,
+          segments: [],
+          activeLeasedCount: activeRows.length,
+        };
+      }
+
+      const candidateIds = candidates.map((row) => row.id);
+      const leasedRows = tx
+        .update(rawSessionSegments)
+        .set({
+          inboxStatus: 'leased',
+          leaseToken,
+          leasedUntil,
+        })
+        .where(
+          and(
+            eq(rawSessionSegments.userId, userId),
+            inArray(rawSessionSegments.id, candidateIds),
+          ),
+        )
+        .returning()
+        .all();
+
+      const rankById = new Map(candidateIds.map((id, idx) => [id, idx]));
+      leasedRows.sort(
+        (a, b) => (rankById.get(a.id) ?? 0) - (rankById.get(b.id) ?? 0),
+      );
+
+      return {
+        leaseToken,
+        leasedUntil,
+        segments: leasedRows.map((row) => this.mapSessionSegmentRow(row)),
+        activeLeasedCount: 0,
+      };
+    });
+  }
+
+  /**
+   * 完结已领取租约（`leased -> done`）：
+   * 强制校验 Fencing Token（lease_token = leaseToken），防止超时卡死的旧 Worker 在续任 Worker 接手后误写或误删原文。
+   * 成功后同步写回 distilled_at 并清空 raw_payload。
+   */
+  completeLeasedSegments(
+    userId: string,
+    leaseToken: string,
+    segmentIds: string[],
+    distilledAtIso: string = new Date().toISOString(),
+  ): number {
+    if (segmentIds.length === 0) {
+      return 0;
+    }
+
+    const updated = this.db
+      .update(rawSessionSegments)
+      .set({
+        inboxStatus: 'done',
+        leaseToken: null,
+        leasedUntil: null,
+        distilledAt: distilledAtIso,
+        rawPayload: null,
+      })
+      .where(
+        and(
+          eq(rawSessionSegments.userId, userId),
+          eq(rawSessionSegments.inboxStatus, 'leased'),
+          eq(rawSessionSegments.leaseToken, leaseToken),
+          inArray(rawSessionSegments.id, segmentIds),
+        ),
+      )
+      .returning({ id: rawSessionSegments.id })
+      .all();
+
+    return updated.length;
+  }
+
+  /**
+   * 失败即时释放租约（`leased -> pending`）：
+   * 仅释放持有匹配 leaseToken 的记录，完整保留 raw_payload 以便立即重试或下个调度周期重领。
+   */
+  releaseLeasedSegments(
+    userId: string,
+    leaseToken: string,
+    segmentIds?: string[],
+  ): number {
+    if (segmentIds && segmentIds.length === 0) {
+      return 0;
+    }
+
+    const conditions = [
+      eq(rawSessionSegments.userId, userId),
+      eq(rawSessionSegments.inboxStatus, 'leased'),
+      eq(rawSessionSegments.leaseToken, leaseToken),
+    ];
+    if (segmentIds) {
+      conditions.push(inArray(rawSessionSegments.id, segmentIds));
+    }
+
+    const updated = this.db
+      .update(rawSessionSegments)
+      .set({
+        inboxStatus: 'pending',
+        leaseToken: null,
+        leasedUntil: null,
+      })
+      .where(and(...conditions))
+      .returning({ id: rawSessionSegments.id })
+      .all();
+
+    return updated.length;
+  }
+
+  /**
+   * 服务重启自愈：将上次进程异常中断遗留在 leased 状态且尚未蒸馏完成的记录立即重置回 pending。
+   */
+  releaseOrphanedLeasedSegments(userId: string): number {
+    const updated = this.db
+      .update(rawSessionSegments)
+      .set({
+        inboxStatus: 'pending',
+        leaseToken: null,
+        leasedUntil: null,
+      })
+      .where(
+        and(
+          eq(rawSessionSegments.userId, userId),
+          isNull(rawSessionSegments.distilledAt),
+          eq(rawSessionSegments.inboxStatus, 'leased'),
+        ),
+      )
+      .returning({ id: rawSessionSegments.id })
+      .all();
+
+    return updated.length;
   }
 
   /**
@@ -208,6 +422,9 @@ export class ServerRepository {
     const updated = this.db
       .update(rawSessionSegments)
       .set({
+        inboxStatus: 'done',
+        leaseToken: null,
+        leasedUntil: null,
         distilledAt: distilledAtIso,
         rawPayload: null,
       })
@@ -1134,6 +1351,30 @@ export class ServerRepository {
       collectorVersion: null,
       activeAdapters: [],
       queuedCount: 0,
+    };
+  }
+
+  private mapSessionSegmentRow(
+    row: typeof rawSessionSegments.$inferSelect,
+  ): StoredSessionSegment {
+    return {
+      id: row.id,
+      userId: row.userId,
+      source: row.source as SessionSource,
+      externalSessionId: row.externalSessionId,
+      seq: row.seq,
+      contentHash: row.contentHash,
+      projectName: row.projectName,
+      capturedAt: row.capturedAt,
+      messages: row.rawPayload
+        ? (JSON.parse(row.rawPayload) as SessionMessage[])
+        : null,
+      redactionMeta: JSON.parse(row.redactionMetaJson) as RedactionMeta,
+      inboxStatus: row.inboxStatus as SegmentInboxStatus,
+      leaseToken: row.leaseToken,
+      leasedUntil: row.leasedUntil,
+      distilledAt: row.distilledAt,
+      createdAt: row.createdAt,
     };
   }
 
