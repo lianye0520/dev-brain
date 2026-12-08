@@ -1,6 +1,7 @@
 /**
  * 前端知识大目录显示与配色辅助工具。
- * 将底层目录 slug（如 career、knowledge 或用户自定义目录）映射为中文名、归档标记和徽章样式。
+ * 将底层目录 slug（如 career、knowledge 或用户自定义目录）映射为中文名、归档标记和低饱和 hairline 徽章样式，
+ * 确保目录胶囊只承担语义辨识而不抢夺主按钮的视觉重心。
  */
 import type { KnowledgeCategoryConfig } from '@devbrain/shared';
 
@@ -12,11 +13,11 @@ export interface CategoryDisplayMeta {
 }
 
 const CUSTOM_BADGE_PALETTE = [
-  'bg-sky-50 text-sky-700 border-sky-200',
-  'bg-amber-50 text-amber-800 border-amber-200',
-  'bg-indigo-50 text-indigo-700 border-indigo-200',
-  'bg-teal-50 text-teal-700 border-teal-200',
-  'bg-rose-50 text-rose-700 border-rose-200',
+  'bg-sky-50/70 text-sky-700 border-sky-200/75',
+  'bg-amber-50/70 text-amber-800 border-amber-200/75',
+  'bg-indigo-50/70 text-indigo-700 border-indigo-200/75',
+  'bg-teal-50/70 text-teal-700 border-teal-200/75',
+  'bg-rose-50/70 text-rose-700 border-rose-200/75',
 ] as const;
 
 /**
@@ -29,9 +30,9 @@ export function getCategoryMeta(
   const index = categories.findIndex((c) => c.slug === slug);
   const found = index >= 0 ? categories[index] : undefined;
 
-  let badgeClassName = 'bg-slate-100 text-slate-700 border-slate-200';
+  let badgeClassName = 'bg-zinc-100/80 text-zinc-700 border-zinc-200/80';
   if (slug === 'career') {
-    badgeClassName = 'bg-emerald-50 text-emerald-700 border-emerald-200';
+    badgeClassName = 'bg-emerald-50/80 text-emerald-800 border-emerald-200/80';
   } else if (slug !== 'knowledge') {
     const paletteIdx =
       index >= 0

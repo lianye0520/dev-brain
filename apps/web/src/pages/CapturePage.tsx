@@ -28,6 +28,9 @@ interface RecentCaptureItem {
   deduplicated: boolean;
 }
 
+const INPUT_CLASS =
+  'w-full rounded-lg border border-zinc-200/90 bg-white px-3 py-2 text-sm text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15';
+
 export function CapturePage({
   client,
   onNotify,
@@ -119,19 +122,19 @@ export function CapturePage({
   }
 
   return (
-    <div className="space-y-6">
-      <h1 className="text-xl sm:text-2xl font-semibold text-slate-900">
+    <div className="max-w-3xl space-y-8">
+      <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-zinc-950">
         快捷投喂
       </h1>
 
       <form
         onSubmit={handleSubmit}
-        className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 space-y-4"
+        className="rounded-xl border border-zinc-200/80 bg-zinc-50/45 p-5 sm:p-6 space-y-4"
       >
         <div>
           <label
             htmlFor="capture-url"
-            className="block text-sm font-medium text-slate-700 mb-1.5"
+            className="block text-sm font-medium text-zinc-700 mb-1.5"
           >
             文章 / 文档链接（可选）
           </label>
@@ -142,17 +145,17 @@ export function CapturePage({
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder="https://example.com/engineering-post"
-              className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+              className="w-full rounded-lg border border-zinc-200/90 bg-white pl-9 pr-3 py-2 text-sm text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15"
             />
             <LinkSimple
               size={16}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400"
             />
           </div>
         </div>
 
         {fetchFallbackHint && (
-          <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800">
+          <div className="animate-panel-in flex items-start gap-2 rounded-lg border border-amber-200/80 bg-amber-50/75 px-3.5 py-2.5 text-xs text-amber-900">
             <Warning size={16} className="shrink-0 mt-0.5 text-amber-600" />
             <span>{fetchFallbackHint}</span>
           </div>
@@ -162,7 +165,7 @@ export function CapturePage({
           <div>
             <label
               htmlFor="capture-title"
-              className="block text-xs font-medium text-slate-700 mb-1"
+              className="block text-xs font-medium text-zinc-700 mb-1"
             >
               主题标题（可选）
             </label>
@@ -172,13 +175,13 @@ export function CapturePage({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="例如：MySQL MVCC 原理笔记"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+              className={INPUT_CLASS}
             />
           </div>
           <div>
             <label
               htmlFor="capture-tags"
-              className="block text-xs font-medium text-slate-700 mb-1"
+              className="block text-xs font-medium text-zinc-700 mb-1"
             >
               标签（逗号分隔，可选）
             </label>
@@ -188,13 +191,13 @@ export function CapturePage({
               value={tagsInput}
               onChange={(e) => setTagsInput(e.target.value)}
               placeholder="mysql, 事务, 八股"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+              className={INPUT_CLASS}
             />
           </div>
           <div>
             <label
               htmlFor="capture-project"
-              className="block text-xs font-medium text-slate-700 mb-1"
+              className="block text-xs font-medium text-zinc-700 mb-1"
             >
               关联项目 / 专题（可选）
             </label>
@@ -204,7 +207,7 @@ export function CapturePage({
               value={projectName}
               onChange={(e) => setProjectName(e.target.value)}
               placeholder="例如：backend-study"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+              className={INPUT_CLASS}
             />
           </div>
         </div>
@@ -212,7 +215,7 @@ export function CapturePage({
         <div>
           <label
             htmlFor="capture-text"
-            className="block text-sm font-medium text-slate-700 mb-1.5"
+            className="block text-sm font-medium text-zinc-700 mb-1.5"
           >
             正文片段 / 学习笔记
           </label>
@@ -222,7 +225,7 @@ export function CapturePage({
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder="可直接粘贴文章段落、排查结论或你的思考（若只填上方公开链接，此处可留空）"
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+            className={INPUT_CLASS}
           />
         </div>
 
@@ -230,7 +233,7 @@ export function CapturePage({
           <button
             type="button"
             onClick={onNavigateBriefing}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-emerald-700 cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-600 hover:text-emerald-700 cursor-pointer transition"
           >
             <Newspaper size={15} />
             去「今日简报」生成并审阅
@@ -239,7 +242,7 @@ export function CapturePage({
           <button
             type="submit"
             disabled={submitting}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 active:scale-[0.98] transition disabled:opacity-60 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-medium text-white shadow-xs hover:bg-emerald-800 active:scale-[0.98] transition disabled:opacity-60 cursor-pointer"
           >
             <PlusCircle size={17} />
             {submitting ? '正在录入...' : '加入待蒸馏队列'}
@@ -248,29 +251,29 @@ export function CapturePage({
       </form>
 
       {recentItems.length > 0 && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
-          <h2 className="text-sm font-semibold text-slate-900 mb-3">
+        <section className="border-t border-zinc-200/80 pt-6">
+          <h2 className="text-sm font-semibold tracking-tight text-zinc-950 mb-3">
             本次会话已投喂记录
           </h2>
-          <ul className="divide-y divide-slate-100">
+          <ul className="divide-y divide-zinc-100">
             {recentItems.map((item) => (
               <li
                 key={item.id}
                 className="py-2.5 flex items-center justify-between gap-3 text-sm"
               >
                 <div className="min-w-0">
-                  <div className="font-medium text-slate-800 truncate flex items-center gap-1.5">
+                  <div className="font-medium text-zinc-900 truncate flex items-center gap-1.5">
                     <CheckCircle
                       size={15}
-                      className="text-emerald-600 shrink-0"
+                      className="text-emerald-700 shrink-0"
                     />
                     {item.title}
                   </div>
-                  <div className="text-xs text-slate-400 truncate mt-0.5">
+                  <div className="text-xs text-zinc-400 truncate mt-0.5">
                     {item.sourceLabel}
                   </div>
                 </div>
-                <div className="text-xs text-slate-400 shrink-0">
+                <div className="text-xs text-zinc-400 font-mono tabular-nums shrink-0">
                   {item.deduplicated ? '幂等去重' : item.createdAt}
                 </div>
               </li>

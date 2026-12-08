@@ -2,7 +2,7 @@
  * 今日简报审阅页（默认首页）。
  * 核心闭环：
  * 1. 顶部支持按日期切换或「立即生成今日简报」（手动触发后台蒸馏）；
- * 2. 中间流式展示待审卡片，支持一键入库、丢弃或展开编辑正文与补充高优先级 userNote；
+ * 2. 中间采用去盒化编辑感概览条 + 交互式分段状态筛选器，流式展示待审卡片；
  * 3. 当存在已选入库（approved）的卡片时，底部吸底操作栏一键提交触发 WikiCompilerAgent 编译写入 Git。
  */
 import { useCallback, useEffect, useState } from 'react';
@@ -16,6 +16,7 @@ import {
 } from '@phosphor-icons/react';
 import type {
   DailyBriefing,
+  DraftCard,
   KnowledgeCategoryConfig,
   UpdateDraftCardRequest,
 } from '@devbrain/shared';
@@ -34,6 +35,8 @@ interface BriefingPageProps {
   onNavigateWiki: () => void;
 }
 
+type StatusFilter = 'all' | DraftCard['reviewStatus'];
+
 export function BriefingPage({
   client,
   categories,
@@ -44,6 +47,7 @@ export function BriefingPage({
     getTodayDateString(),
   );
   const [briefing, setBriefing] = useState<DailyBriefing | null>(null);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -53,6 +57,7 @@ export function BriefingPage({
 
   const loadLatest = useCallback(async () => {
     setLoading(true);
+    setStatusFilter('all');
     try {
       const res = await client.getLatestBriefing();
       setBriefing(res.briefing);
@@ -75,6 +80,7 @@ export function BriefingPage({
     async (dateStr: string) => {
       setLoading(true);
       setCompileResult(null);
+      setStatusFilter('all');
       try {
         const res = await client.getBriefingByDate(dateStr);
         setBriefing(res.briefing);
@@ -104,6 +110,7 @@ export function BriefingPage({
     try {
       const res = await client.generateBriefing(selectedDate);
       setBriefing(res.briefing);
+      setStatusFilter('all');
       if (res.processedSegmentCount === 0) {
         onNotify({
           type: 'success',
@@ -194,17 +201,34 @@ export function BriefingPage({
     (c) => c.reviewStatus === 'discarded',
   ).length;
 
+  const filteredCards =
+    statusFilter === 'all'
+      ? cards
+      : cards.filter((c) => c.reviewStatus === statusFilter);
+
+  const filterTabs: Array<{
+    key: StatusFilter;
+    label: string;
+    count: number;
+  }> = [
+    { key: 'all', label: '全部', count: cards.length },
+    { key: 'pending', label: '待审', count: pendingCount },
+    { key: 'approved', label: '待入库', count: approvedCount },
+    { key: 'compiled', label: '已入库', count: compiledCount },
+    { key: 'discarded', label: '已丢弃', count: discardedCount },
+  ];
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       {/* 顶部控制条：日期切换 + 立即蒸馏按钮 */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <h1 className="text-xl sm:text-2xl font-semibold text-slate-900">
+        <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-zinc-950">
           每日简报
         </h1>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
-            <CalendarBlank size={16} className="text-slate-400" />
+          <div className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5">
+            <CalendarBlank size={16} className="text-zinc-400" />
             <input
               type="date"
               value={selectedDate}
@@ -213,14 +237,14 @@ export function BriefingPage({
                 setSelectedDate(next);
                 if (next) void loadByDate(next);
               }}
-              className="text-sm text-slate-700 bg-transparent focus:outline-none"
+              className="text-sm text-zinc-700 bg-transparent tabular-nums focus:outline-none"
             />
           </div>
 
           <button
             type="button"
             onClick={() => void loadLatest()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-3 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950 active:scale-[0.98] transition cursor-pointer"
           >
             <ArrowsClockwise size={15} />
             最新
@@ -230,7 +254,7 @@ export function BriefingPage({
             type="button"
             disabled={generating}
             onClick={() => void handleGenerate()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs sm:text-sm font-medium text-white hover:bg-emerald-700 active:scale-[0.98] transition disabled:opacity-60 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs sm:text-sm font-medium text-white shadow-xs hover:bg-emerald-800 active:scale-[0.98] transition disabled:opacity-60 cursor-pointer"
           >
             <Sparkle size={16} weight="fill" />
             {generating ? '正在蒸馏...' : '立即生成今日简报'}
@@ -240,14 +264,14 @@ export function BriefingPage({
 
       {/* 编译成功后的 Git Commit 回执卡片 */}
       {compileResult?.compiled && compileResult.commitHash && (
-        <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="space-y-1 text-sm text-emerald-900">
+        <div className="animate-panel-in rounded-xl border border-emerald-200/90 bg-emerald-50/70 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="space-y-1 text-sm text-emerald-950">
             <div className="font-semibold flex items-center gap-1.5">
-              <CheckCircle size={18} className="text-emerald-600" />
+              <CheckCircle size={18} className="text-emerald-700" />
               Wiki 编译入库成功
             </div>
             <div className="text-xs text-emerald-800 flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 font-mono bg-white/80 px-2 py-0.5 rounded border border-emerald-200">
+              <span className="inline-flex items-center gap-1 font-mono bg-white/90 px-2 py-0.5 rounded-md border border-emerald-200 tabular-nums">
                 <GitCommit size={13} />
                 {compileResult.commitHash.slice(0, 7)}
               </span>
@@ -259,7 +283,7 @@ export function BriefingPage({
           <button
             type="button"
             onClick={onNavigateWiki}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-emerald-300 px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-emerald-300 px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100/70 shrink-0 transition cursor-pointer"
           >
             <BookOpenText size={15} />
             去 Wiki 查看词条
@@ -273,58 +297,89 @@ export function BriefingPage({
           {[1, 2].map((i) => (
             <div
               key={i}
-              className="rounded-2xl border border-slate-200 bg-white p-5 animate-pulse space-y-3"
+              className="rounded-xl border border-zinc-200/80 bg-white p-5 animate-pulse space-y-3"
             >
-              <div className="h-4 w-32 bg-slate-200 rounded" />
-              <div className="h-5 w-2/3 bg-slate-200 rounded" />
-              <div className="h-4 w-full bg-slate-100 rounded" />
+              <div className="h-4 w-32 bg-zinc-200/80 rounded-md" />
+              <div className="h-5 w-2/3 bg-zinc-200/80 rounded-md" />
+              <div className="h-4 w-full bg-zinc-100 rounded-md" />
             </div>
           ))}
         </div>
       ) : !briefing ? (
-        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center">
-          <p className="text-sm font-medium text-slate-700">
+        <div className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50/40 p-9 text-center">
+          <p className="text-sm font-medium text-zinc-700">
             {selectedDate} 还没有生成简报
           </p>
-          <p className="text-xs text-slate-500 mt-1.5 max-w-md mx-auto">
+          <p className="text-xs text-zinc-500 mt-1.5 max-w-md mx-auto leading-relaxed">
             确保本地采集器已同步 Codex / Gemini 日志，或者去「快捷投喂」贴一条学习笔记，然后点击右上角「立即生成今日简报」。
           </p>
         </div>
       ) : (
         <>
-          {/* 当日简报概览与状态统计条 */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-              <div className="text-xs font-medium text-slate-500">
+          {/* 去盒化编辑感概览条 + 交互式 Linear 分段状态筛选器 */}
+          <section className="space-y-3 pb-2 border-b border-zinc-200/75">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+              <div className="text-xs font-mono text-zinc-500 tabular-nums">
                 简报日期：{briefing.briefingDate}
               </div>
-              <div className="flex flex-wrap gap-2 text-xs">
-                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700">
-                  待审 {pendingCount}
-                </span>
-                <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700">
-                  待入库 {approvedCount}
-                </span>
-                <span className="px-2 py-0.5 rounded bg-slate-900 text-white">
-                  已入库 {compiledCount}
-                </span>
-                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-400">
-                  已丢弃 {discardedCount}
-                </span>
+
+              <div
+                className="inline-flex flex-wrap items-center gap-1 bg-zinc-100/85 p-1 rounded-lg self-start"
+                role="tablist"
+                aria-label="卡片状态筛选"
+              >
+                {filterTabs.map((tab) => {
+                  const active = statusFilter === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setStatusFilter(tab.key)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer tabular-nums ${
+                        active
+                          ? 'bg-white text-zinc-950 shadow-xs ring-1 ring-zinc-950/6'
+                          : 'text-zinc-600 hover:text-zinc-950'
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      <span
+                        className={
+                          active ? 'text-emerald-700' : 'text-zinc-400'
+                        }
+                      >
+                        {tab.count}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
-            <p className="text-sm text-slate-700 leading-relaxed">
+
+            <p className="border-l-2 border-emerald-700 pl-3.5 py-0.5 text-sm text-zinc-700 leading-relaxed">
               {briefing.overview ?? '本批采集暂未产成总结概览。'}
             </p>
           </section>
 
           {cards.length === 0 ? (
-            <div className="rounded-2xl border border-slate-200 bg-white p-7 text-center text-sm text-slate-500">
+            <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/40 p-7 text-center text-sm text-zinc-500">
               当日暂无待审草稿卡片。
+            </div>
+          ) : filteredCards.length === 0 ? (
+            <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/40 p-7 text-center space-y-2.5">
+              <p className="text-sm text-zinc-600">当前筛选条件下暂无卡片。</p>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('all')}
+                className="inline-flex items-center rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 cursor-pointer"
+              >
+                查看全部卡片
+              </button>
             </div>
           ) : (
             <div className="space-y-3.5 pb-16">
-              {cards.map((card) => (
+              {filteredCards.map((card) => (
                 <DraftCardItem
                   key={card.id}
                   card={card}
@@ -341,10 +396,10 @@ export function BriefingPage({
       {/* 当存在至少 1 张已勾选入库（approved）的卡片时，底部吸底显示一键编译按钮 */}
       {approvedCount > 0 && (
         <div className="fixed bottom-16 md:bottom-4 inset-x-0 md:left-60 z-20 px-4 pointer-events-none">
-          <div className="max-w-3xl mx-auto pointer-events-auto rounded-2xl border border-emerald-300 bg-white/95 backdrop-blur shadow-lg px-4 py-3 flex items-center justify-between gap-3">
-            <div className="text-xs sm:text-sm text-slate-700">
+          <div className="animate-panel-in max-w-3xl mx-auto pointer-events-auto rounded-xl border border-emerald-200 bg-white/95 backdrop-blur shadow-[0_8px_28px_-6px_rgba(9,9,11,0.12)] px-4 py-3 flex items-center justify-between gap-3">
+            <div className="text-xs sm:text-sm text-zinc-700">
               已勾选{' '}
-              <span className="font-semibold text-emerald-700">
+              <span className="font-semibold text-emerald-700 tabular-nums">
                 {approvedCount}
               </span>{' '}
               张卡片等待编译入库
@@ -353,7 +408,7 @@ export function BriefingPage({
               type="button"
               disabled={submitting}
               onClick={() => void handleSubmitReview()}
-              className="rounded-xl bg-emerald-600 px-4 py-2 text-xs sm:text-sm font-medium text-white hover:bg-emerald-700 active:scale-[0.98] transition disabled:opacity-60 cursor-pointer shrink-0"
+              className="rounded-lg bg-emerald-700 px-4 py-2 text-xs sm:text-sm font-medium text-white shadow-xs hover:bg-emerald-800 active:scale-[0.98] transition disabled:opacity-60 cursor-pointer shrink-0"
             >
               {submitting ? '正在编译写入 Wiki...' : '提交审阅并编译入库'}
             </button>

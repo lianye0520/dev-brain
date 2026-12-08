@@ -1,10 +1,10 @@
 /**
  * 单张待审草稿卡片组件（DraftCardItem）。
  * 兼顾「手机睡前 10 秒快速扫读拍板」与「电脑端精细编辑 + 补充 userNote」：
- * - 顶部显示分类（履历架构 / 技术知识）、审阅状态、标签与来源段数；
- * - 若模型自检存在可疑残留敏感词（redactionWarnings），用醒目的琥珀色横幅提示人工把关；
+ * - 顶部显示目录徽章、审阅状态、来源段数与标签；已勾选入库的卡片通过左侧 Emerald 竖条提示选中状态；
+ * - 若模型自检存在可疑残留敏感词（redactionWarnings），用琥珀色横幅提示人工把关；
  * - 一键切换「入库 / 丢弃」（已编译卡片自动锁定防误改，引导先回滚 Git 再编辑）；
- * - 展开区支持修改标题、分类、摘要、正文（含 Markdown 预览切换）与最高优先级补充备注 userNote。
+ * - 展开区支持查看完整 Markdown 或编辑标题、目录、摘要、正文与高优先级备注 userNote。
  */
 import { useEffect, useState } from 'react';
 import {
@@ -37,19 +37,19 @@ const STATUS_BADGE: Record<
 > = {
   pending: {
     label: '待审阅',
-    className: 'bg-slate-100 text-slate-700 border-slate-200',
+    className: 'bg-zinc-100/90 text-zinc-700 border-zinc-200/80',
   },
   approved: {
     label: '待编译入库',
-    className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    className: 'bg-emerald-50 text-emerald-800 border-emerald-200/90',
   },
   discarded: {
     label: '已丢弃',
-    className: 'bg-slate-100 text-slate-400 border-slate-200 line-through',
+    className: 'bg-zinc-100/70 text-zinc-400 border-zinc-200/70 line-through',
   },
   compiled: {
     label: '已入库 Wiki',
-    className: 'bg-slate-900 text-white border-slate-900',
+    className: 'bg-zinc-100 text-zinc-700 border-zinc-300/80',
   },
 };
 
@@ -106,15 +106,15 @@ export function DraftCardItem({
 
   return (
     <article
-      className={`rounded-2xl border bg-white p-4 sm:p-5 transition ${
+      className={`rounded-xl border bg-white p-4 sm:p-5 transition-all duration-150 ${
         card.reviewStatus === 'approved'
-          ? 'border-emerald-400 ring-1 ring-emerald-500/20'
+          ? 'border-emerald-200/90 border-l-[3px] border-l-emerald-700 bg-emerald-50/15 shadow-[0_2px_12px_-4px_rgba(4,120,87,0.1)]'
           : card.reviewStatus === 'discarded'
-            ? 'border-slate-200 opacity-70'
-            : 'border-slate-200'
+            ? 'border-zinc-200/70 bg-zinc-50/50 opacity-65'
+            : 'border-zinc-200/85 hover:border-zinc-300/90 hover:shadow-[0_4px_16px_-4px_rgba(9,9,11,0.06)]'
       }`}
     >
-      {/* 顶部标签行：板块、状态与来源 */}
+      {/* 顶部标签行：目录、状态与来源 */}
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <span
@@ -129,7 +129,7 @@ export function DraftCardItem({
             {statusInfo.label}
           </span>
           {card.sourceRefs.length > 0 && (
-            <span className="text-xs text-slate-400">
+            <span className="text-xs text-zinc-400 tabular-nums">
               来源 {card.sourceRefs.length} 段 ({card.sourceRefs[0]?.source})
             </span>
           )}
@@ -138,7 +138,7 @@ export function DraftCardItem({
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+          className="inline-flex items-center gap-1 text-xs font-medium text-zinc-500 hover:text-zinc-950 transition cursor-pointer"
         >
           {expanded ? '收起详情' : '展开详情'}
           {expanded ? <CaretUp size={14} /> : <CaretDown size={14} />}
@@ -146,16 +146,16 @@ export function DraftCardItem({
       </div>
 
       {/* 标题与手机端快速扫读摘要 */}
-      <h3 className="text-base sm:text-lg font-semibold text-slate-900 leading-snug">
+      <h3 className="text-base sm:text-[17px] font-semibold tracking-tight text-zinc-950 leading-snug">
         {card.title}
       </h3>
-      <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
+      <p className="mt-1.5 text-sm text-zinc-600 leading-relaxed">
         {card.summary}
       </p>
 
       {/* 模型自检残留敏感词警示 */}
       {card.redactionWarnings.length > 0 && (
-        <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-800">
+        <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
           <Warning size={16} className="shrink-0 mt-0.5 text-amber-600" />
           <div>
             <span className="font-semibold">敏感词复核提醒：</span>
@@ -169,7 +169,7 @@ export function DraftCardItem({
 
       {/* 已填写的补充备注高亮回显 */}
       {card.userNote && !editing && (
-        <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/60 px-3 py-2 text-xs text-emerald-900">
+        <div className="mt-3 rounded-lg border border-emerald-200/80 bg-emerald-50/50 px-3 py-2 text-xs text-emerald-950">
           <span className="font-semibold">我的补充备注：</span>
           <span>{card.userNote}</span>
         </div>
@@ -181,7 +181,7 @@ export function DraftCardItem({
           {card.tags.map((tag) => (
             <span
               key={tag}
-              className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-xs"
+              className="px-2 py-0.5 rounded-md bg-zinc-100/90 text-zinc-600 text-xs"
             >
               #{tag}
             </span>
@@ -190,7 +190,7 @@ export function DraftCardItem({
       )}
 
       {/* 快捷拍板操作栏（入库 / 丢弃 / 编辑与加备注） */}
-      <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+      <div className="mt-4 pt-3 border-t border-zinc-100 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -203,8 +203,8 @@ export function DraftCardItem({
             }
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition active:scale-[0.98] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
               card.reviewStatus === 'approved'
-                ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                : 'border border-emerald-600 text-emerald-700 bg-white hover:bg-emerald-50'
+                ? 'bg-emerald-700 text-white shadow-xs hover:bg-emerald-800'
+                : 'border border-emerald-700/70 text-emerald-800 bg-white hover:bg-emerald-50'
             }`}
           >
             <Check size={14} weight="bold" />
@@ -222,8 +222,8 @@ export function DraftCardItem({
             }
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition active:scale-[0.98] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
               card.reviewStatus === 'discarded'
-                ? 'bg-slate-800 text-white'
-                : 'border border-slate-200 text-slate-600 bg-white hover:bg-slate-50'
+                ? 'bg-zinc-200/90 text-zinc-800 hover:bg-zinc-300/80'
+                : 'border border-zinc-200/90 text-zinc-600 bg-white hover:bg-zinc-50 hover:text-zinc-900'
             }`}
           >
             <Trash size={14} />
@@ -239,13 +239,13 @@ export function DraftCardItem({
               setExpanded(true);
               setEditing((v) => !v);
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 transition cursor-pointer"
           >
             <NotePencil size={15} />
             {editing ? '取消编辑' : '编辑 / 加备注'}
           </button>
         ) : (
-          <span className="text-xs text-slate-400">
+          <span className="text-xs text-zinc-400">
             已写入 Wiki（如需修改请到 Wiki 提交历史回滚）
           </span>
         )}
@@ -253,29 +253,29 @@ export function DraftCardItem({
 
       {/* 展开详情或编辑表单 */}
       {expanded && (
-        <div className="mt-4 pt-4 border-t border-slate-200 space-y-4">
+        <div className="animate-panel-in mt-4 pt-4 border-t border-zinc-200/80 space-y-4">
           {editing ? (
             <div className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label className="block text-xs font-medium text-zinc-700 mb-1">
                     标题
                   </label>
                   <input
                     type="text"
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+                    className="w-full rounded-lg border border-zinc-200/90 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label className="block text-xs font-medium text-zinc-700 mb-1">
                     板块分类
                   </label>
                   <select
                     value={category}
                     onChange={(e) => setCategory(e.target.value as CardCategory)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-emerald-600 focus:outline-none"
+                    className="w-full rounded-lg border border-zinc-200/90 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 focus:outline-none"
                   >
                     {!hasCurrentInSelectable && (
                       <option value={card.category}>
@@ -293,7 +293,7 @@ export function DraftCardItem({
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
+                <label className="block text-xs font-medium text-zinc-700 mb-1">
                   补充备注
                 </label>
                 <input
@@ -301,43 +301,43 @@ export function DraftCardItem({
                   value={userNote}
                   onChange={(e) => setUserNote(e.target.value)}
                   placeholder="例如：最终让接口 P99 降了 40%，避免踩坑"
-                  className="w-full rounded-lg border border-emerald-300 bg-emerald-50/40 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+                  className="w-full rounded-lg border border-emerald-300/90 bg-emerald-50/40 px-3 py-2 text-sm text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
+                <label className="block text-xs font-medium text-zinc-700 mb-1">
                   一句话摘要
                 </label>
                 <input
                   type="text"
                   value={summary}
                   onChange={(e) => setSummary(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+                  className="w-full rounded-lg border border-zinc-200/90 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
+                <label className="block text-xs font-medium text-zinc-700 mb-1">
                   标签（逗号分隔）
                 </label>
                 <input
                   type="text"
                   value={tagsText}
                   onChange={(e) => setTagsText(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+                  className="w-full rounded-lg border border-zinc-200/90 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
+                <label className="block text-xs font-medium text-zinc-700 mb-1">
                   Markdown 正文
                 </label>
                 <textarea
                   rows={8}
                   value={contentMd}
                   onChange={(e) => setContentMd(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-emerald-600 focus:outline-none"
+                  className="w-full rounded-lg border border-zinc-200/90 bg-white px-3 py-2 text-sm font-mono text-zinc-950 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 focus:outline-none"
                 />
               </div>
 
@@ -345,7 +345,7 @@ export function DraftCardItem({
                 <button
                   type="button"
                   onClick={() => setEditing(false)}
-                  className="px-3.5 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  className="px-3.5 py-2 rounded-lg border border-zinc-200/90 bg-white text-xs font-medium text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 cursor-pointer transition"
                 >
                   取消
                 </button>
@@ -353,7 +353,7 @@ export function DraftCardItem({
                   type="button"
                   disabled={busy}
                   onClick={() => void handleSaveDetails()}
-                  className="px-4 py-2 rounded-lg bg-emerald-600 text-xs font-medium text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-60"
+                  className="px-4 py-2 rounded-lg bg-emerald-700 text-xs font-medium text-white shadow-xs hover:bg-emerald-800 active:scale-[0.98] cursor-pointer disabled:opacity-60 transition"
                 >
                   保存修改
                 </button>

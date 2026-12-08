@@ -1,6 +1,7 @@
 /**
  * 独立的系统设置页（SettingsPage）。
- * 管理知识大目录（弹窗增改 + 即时持久化）、定时调度策略、晚间推送渠道、Git 远端备份与浏览器本地服务端连接。
+ * 采用去盒化编辑分节布局（分割线取代嵌套大框），管理知识大目录（弹窗增改 + 即时持久化）、
+ * 定时调度策略、晚间推送渠道、Git 远端备份与浏览器本地服务端连接。
  */
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
@@ -34,6 +35,9 @@ interface SettingsPageProps {
   onSettingsUpdated?: (settings: AppSettings) => void;
   onNotify: (notice: ToastNotice) => void;
 }
+
+const INPUT_CLASS =
+  'w-full rounded-lg border border-zinc-200/90 bg-white px-3 py-2 text-sm text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/15 focus:outline-none';
 
 export function SettingsPage({
   client,
@@ -229,28 +233,30 @@ export function SettingsPage({
   }
 
   return (
-    <div className="space-y-5">
-      <h1 className="text-xl sm:text-2xl font-semibold text-slate-900">
+    <div className="max-w-3xl space-y-8">
+      <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-zinc-950">
         系统设置
       </h1>
 
       {settings && (
         <>
-          {/* 1. 知识目录（独立卡片 + 弹窗新建/编辑） */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3">
+          {/* 1. 知识目录（精简单层列表 + 弹窗新建/编辑） */}
+          <section className="space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-900">知识目录</h2>
+              <h2 className="text-sm font-semibold tracking-tight text-zinc-950">
+                知识目录
+              </h2>
               <button
                 type="button"
                 onClick={() => setModalState({ open: true, mode: 'create' })}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600 bg-white px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50 active:scale-[0.98] transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-700/70 bg-white px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-50 active:scale-[0.98] transition cursor-pointer"
               >
                 <FolderPlus size={15} />
                 + 新增目录
               </button>
             </div>
 
-            <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+            <div className="divide-y divide-zinc-100 border border-zinc-200/80 rounded-xl overflow-hidden bg-white">
               {settings.categories.map((cat) => {
                 const meta = getCategoryMeta(cat.slug, settings.categories);
                 const isBusy = busyCategorySlug === cat.slug;
@@ -259,8 +265,10 @@ export function SettingsPage({
                 return (
                   <div
                     key={cat.slug}
-                    className={`p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
-                      cat.archived ? 'bg-slate-50/70 opacity-75' : 'bg-white'
+                    className={`p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 transition ${
+                      cat.archived
+                        ? 'bg-zinc-50/70 opacity-75'
+                        : 'bg-white hover:bg-zinc-50/60'
                     }`}
                   >
                     <div className="min-w-0 space-y-1">
@@ -270,20 +278,20 @@ export function SettingsPage({
                         >
                           {cat.name}
                         </span>
-                        <span className="text-xs font-mono text-slate-500">
+                        <span className="text-xs font-mono text-zinc-500">
                           {cat.slug}/
                         </span>
                         <span
-                          className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${
+                          className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${
                             cat.archived
-                              ? 'bg-amber-50 text-amber-800'
-                              : 'bg-emerald-50 text-emerald-700'
+                              ? 'bg-amber-50/80 text-amber-800 border-amber-200/75'
+                              : 'bg-emerald-50/80 text-emerald-800 border-emerald-200/75'
                           }`}
                         >
                           {cat.archived ? '已归档' : '活跃'}
                         </span>
                       </div>
-                      <p className="text-xs text-slate-500 truncate">
+                      <p className="text-xs text-zinc-500 truncate">
                         {cat.description}
                       </p>
                     </div>
@@ -303,7 +311,7 @@ export function SettingsPage({
                             type="button"
                             disabled={isBusy}
                             onClick={() => setConfirmDeleteSlug(null)}
-                            className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                            className="rounded-md border border-zinc-200/90 bg-white px-2.5 py-1 text-xs font-medium text-zinc-600 hover:bg-zinc-50 cursor-pointer"
                           >
                             取消
                           </button>
@@ -320,7 +328,7 @@ export function SettingsPage({
                                 category: cat,
                               })
                             }
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                            className="inline-flex items-center gap-1 rounded-md border border-zinc-200/90 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 cursor-pointer disabled:opacity-50 transition"
                           >
                             <PencilSimple size={13} />
                             编辑
@@ -329,7 +337,7 @@ export function SettingsPage({
                             type="button"
                             disabled={isBusy}
                             onClick={() => void handleToggleArchive(cat)}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                            className="inline-flex items-center gap-1 rounded-md border border-zinc-200/90 bg-white px-2.5 py-1 text-xs font-medium text-zinc-600 hover:bg-zinc-50 cursor-pointer disabled:opacity-50 transition"
                           >
                             <Archive size={13} />
                             {cat.archived ? '启用' : '归档'}
@@ -338,7 +346,7 @@ export function SettingsPage({
                             type="button"
                             disabled={isBusy}
                             onClick={() => setConfirmDeleteSlug(cat.slug)}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer disabled:opacity-50"
+                            className="inline-flex items-center gap-1 rounded-md border border-zinc-200/90 bg-white px-2.5 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer disabled:opacity-50 transition"
                           >
                             <Trash size={13} />
                             删除
@@ -352,29 +360,26 @@ export function SettingsPage({
             </div>
           </section>
 
-          {/* 2. 定时任务、消息推送与 Git 远端备份 */}
-          <form
-            onSubmit={handleSaveSettings}
-            className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-5"
-          >
-            <div className="space-y-3">
+          {/* 2. 定时任务、消息推送与 Git 远端备份（去盒化分节） */}
+          <form onSubmit={handleSaveSettings} className="space-y-8">
+            <div className="border-t border-zinc-200/80 pt-7 space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-slate-900">
+                <h2 className="text-sm font-semibold tracking-tight text-zinc-950">
                   定时任务
                 </h2>
                 {schedulerStatus && (
                   <span
                     className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full border ${
                       schedulerStatus.running
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                        : 'bg-slate-50 text-slate-500 border-slate-200'
+                        ? 'bg-emerald-50/80 text-emerald-800 border-emerald-200/80'
+                        : 'bg-zinc-100/80 text-zinc-500 border-zinc-200/80'
                     }`}
                   >
                     <span
                       className={`h-1.5 w-1.5 rounded-full ${
                         schedulerStatus.running
-                          ? 'bg-emerald-500'
-                          : 'bg-slate-400'
+                          ? 'bg-emerald-600'
+                          : 'bg-zinc-400'
                       }`}
                     />
                     {schedulerStatus.running
@@ -384,9 +389,9 @@ export function SettingsPage({
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label className="block text-xs font-medium text-zinc-700 mb-1">
                     自动蒸馏 Cron
                   </label>
                   <input
@@ -401,11 +406,11 @@ export function SettingsPage({
                         },
                       })
                     }
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-emerald-600 focus:outline-none"
+                    className={`${INPUT_CLASS} font-mono`}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label className="block text-xs font-medium text-zinc-700 mb-1">
                     晚间提醒 Cron
                   </label>
                   <input
@@ -420,11 +425,11 @@ export function SettingsPage({
                         },
                       })
                     }
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-emerald-600 focus:outline-none"
+                    className={`${INPUT_CLASS} font-mono`}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label className="block text-xs font-medium text-zinc-700 mb-1">
                     时区
                   </label>
                   <input
@@ -439,18 +444,18 @@ export function SettingsPage({
                         },
                       })
                     }
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-emerald-600 focus:outline-none"
+                    className={`${INPUT_CLASS} font-mono`}
                   />
                 </div>
               </div>
             </div>
 
-            <div className="pt-4 border-t border-slate-100 space-y-3">
+            <div className="border-t border-zinc-200/80 pt-7 space-y-3.5">
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-slate-900">
+                <h2 className="text-sm font-semibold tracking-tight text-zinc-950">
                   消息推送
                 </h2>
-                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-zinc-700 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={settings.notifier.enabled}
@@ -463,15 +468,15 @@ export function SettingsPage({
                         },
                       })
                     }
-                    className="accent-emerald-600"
+                    className="accent-emerald-700"
                   />
                   启用推送
                 </label>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label className="block text-xs font-medium text-zinc-700 mb-1">
                     推送方式
                   </label>
                   <select
@@ -485,7 +490,7 @@ export function SettingsPage({
                         },
                       })
                     }
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-emerald-600 focus:outline-none"
+                    className={INPUT_CLASS}
                   >
                     <option value="none">关闭</option>
                     <option value="feishu_webhook">飞书机器人 Webhook</option>
@@ -495,7 +500,7 @@ export function SettingsPage({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label className="block text-xs font-medium text-zinc-700 mb-1">
                     外网访问前缀（可选）
                   </label>
                   <input
@@ -511,12 +516,12 @@ export function SettingsPage({
                       })
                     }
                     placeholder="https://brain.example.com"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+                    className={INPUT_CLASS}
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label className="block text-xs font-medium text-zinc-700 mb-1">
                     Webhook / Bark 地址
                   </label>
                   <input
@@ -539,12 +544,12 @@ export function SettingsPage({
                       });
                     }}
                     placeholder="https://..."
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+                    className={INPUT_CLASS}
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label className="block text-xs font-medium text-zinc-700 mb-1">
                     签名密钥（可选）
                   </label>
                   <input
@@ -559,18 +564,18 @@ export function SettingsPage({
                         },
                       })
                     }
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+                    className={INPUT_CLASS}
                   />
                 </div>
               </div>
             </div>
 
-            <div className="pt-4 border-t border-slate-100 space-y-3">
+            <div className="border-t border-zinc-200/80 pt-7 space-y-3.5">
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-slate-900">
+                <h2 className="text-sm font-semibold tracking-tight text-zinc-950">
                   Git 远端备份
                 </h2>
-                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-zinc-700 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={settings.gitRemote.enabled}
@@ -583,15 +588,15 @@ export function SettingsPage({
                         },
                       })
                     }
-                    className="accent-emerald-600"
+                    className="accent-emerald-700"
                   />
                   启用同步
                 </label>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label className="block text-xs font-medium text-zinc-700 mb-1">
                     私有仓库地址
                   </label>
                   <input
@@ -607,11 +612,11 @@ export function SettingsPage({
                       })
                     }
                     placeholder="git@github.com:you/devbrain-wiki.git"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-emerald-600 focus:outline-none"
+                    className={`${INPUT_CLASS} font-mono`}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label className="block text-xs font-medium text-zinc-700 mb-1">
                     分支名
                   </label>
                   <input
@@ -626,12 +631,12 @@ export function SettingsPage({
                         },
                       })
                     }
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-emerald-600 focus:outline-none"
+                    className={`${INPUT_CLASS} font-mono`}
                   />
                 </div>
               </div>
 
-              <label className="inline-flex items-center gap-2 text-xs text-slate-700">
+              <label className="inline-flex items-center gap-2 text-xs text-zinc-700 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={settings.gitRemote.autoPush}
@@ -644,7 +649,7 @@ export function SettingsPage({
                       },
                     })
                   }
-                  className="accent-emerald-600"
+                  className="accent-emerald-700"
                 />
                 每次编译或回滚后自动 Push
               </label>
@@ -655,14 +660,14 @@ export function SettingsPage({
                 type="button"
                 onClick={() => void handleTestNotify()}
                 disabled={testingNotify || settings.notifier.type === 'none'}
-                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 active:scale-[0.98] transition disabled:opacity-50 cursor-pointer"
+                className="rounded-lg border border-zinc-200/90 bg-white px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50 active:scale-[0.98] transition disabled:opacity-50 cursor-pointer"
               >
                 {testingNotify ? '发送中...' : '发送测试通知'}
               </button>
               <button
                 type="submit"
                 disabled={savingSettings}
-                className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 active:scale-[0.98] transition disabled:opacity-60 cursor-pointer"
+                className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-medium text-white shadow-xs hover:bg-emerald-800 active:scale-[0.98] transition disabled:opacity-60 cursor-pointer"
               >
                 {savingSettings ? '保存中...' : '保存配置'}
               </button>
@@ -674,12 +679,14 @@ export function SettingsPage({
       {/* 3. 浏览器本地连接设置 */}
       <form
         onSubmit={handleSaveConnection}
-        className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3"
+        className="border-t border-zinc-200/80 pt-7 space-y-3.5"
       >
-        <h2 className="text-sm font-semibold text-slate-900">服务端连接</h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <h2 className="text-sm font-semibold tracking-tight text-zinc-950">
+          服务端连接
+        </h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
+            <label className="block text-xs font-medium text-zinc-700 mb-1">
               服务端地址
             </label>
             <input
@@ -687,11 +694,11 @@ export function SettingsPage({
               value={serverUrl}
               onChange={(e) => setServerUrl(e.target.value)}
               placeholder="留空走同源 /api"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+              className={INPUT_CLASS}
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
+            <label className="block text-xs font-medium text-zinc-700 mb-1">
               访问口令
             </label>
             <input
@@ -699,14 +706,14 @@ export function SettingsPage({
               value={accessToken}
               onChange={(e) => setAccessToken(e.target.value)}
               placeholder="本机免密可留空"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+              className={INPUT_CLASS}
             />
           </div>
         </div>
         <div className="flex justify-end">
           <button
             type="submit"
-            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+            className="rounded-lg border border-zinc-200/90 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 active:scale-[0.98] transition cursor-pointer"
           >
             保存连接
           </button>

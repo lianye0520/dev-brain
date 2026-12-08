@@ -58,13 +58,13 @@ export function AuthGate({ initialConnection, onUnlocked }: AuthGateProps) {
   }
 
   return (
-    <div className="min-h-[100dvh] bg-slate-50 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-sm p-6 sm:p-8">
+    <div className="min-h-[100dvh] bg-zinc-50 flex items-center justify-center p-4">
+      <div className="animate-modal-in w-full max-w-md bg-white border border-zinc-200/85 rounded-xl shadow-[0_12px_32px_-8px_rgba(9,9,11,0.08)] p-6 sm:p-8">
         <div className="flex items-center gap-3 mb-6">
-          <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+          <div className="w-10 h-10 rounded-lg bg-emerald-700 text-white flex items-center justify-center shrink-0 shadow-xs">
             <Brain size={22} weight="duotone" />
           </div>
-          <h1 className="text-lg font-semibold text-slate-900">
+          <h1 className="text-lg font-semibold tracking-tight text-zinc-950">
             解锁 DevBrain
           </h1>
         </div>
@@ -73,7 +73,7 @@ export function AuthGate({ initialConnection, onUnlocked }: AuthGateProps) {
           <div>
             <label
               htmlFor="auth-server-url"
-              className="block text-sm font-medium text-slate-700 mb-1.5"
+              className="block text-sm font-medium text-zinc-700 mb-1.5"
             >
               服务端地址（可选）
             </label>
@@ -83,14 +83,14 @@ export function AuthGate({ initialConnection, onUnlocked }: AuthGateProps) {
               value={serverUrl}
               onChange={(e) => setServerUrl(e.target.value)}
               placeholder="留空默认连接当前同源 /api"
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+              className="w-full rounded-lg border border-zinc-200/90 bg-white px-3 py-2 text-sm text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15"
             />
           </div>
 
           <div>
             <label
               htmlFor="auth-token"
-              className="block text-sm font-medium text-slate-700 mb-1.5"
+              className="block text-sm font-medium text-zinc-700 mb-1.5"
             >
               访问口令（WEB_ACCESS_TOKEN）
             </label>
@@ -102,17 +102,17 @@ export function AuthGate({ initialConnection, onUnlocked }: AuthGateProps) {
                 onChange={(e) => setAccessToken(e.target.value)}
                 placeholder="请输入服务端配置的访问口令"
                 autoFocus
-                className="w-full rounded-lg border border-slate-300 bg-white pl-3 pr-9 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                className="w-full rounded-lg border border-zinc-200/90 bg-white pl-3 pr-9 py-2 text-sm text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15"
               />
               <LockKey
                 size={16}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400"
               />
             </div>
           </div>
 
           {errorMsg && (
-            <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-700">
+            <div className="flex items-start gap-2 rounded-lg border border-rose-200/80 bg-rose-50/80 px-3 py-2.5 text-xs text-rose-700">
               <Warning size={16} className="shrink-0 mt-0.5" />
               <span>{errorMsg}</span>
             </div>
@@ -121,7 +121,7 @@ export function AuthGate({ initialConnection, onUnlocked }: AuthGateProps) {
           <button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-emerald-700 active:scale-[0.98] transition disabled:opacity-60 cursor-pointer"
+            className="w-full rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-medium text-white shadow-xs hover:bg-emerald-800 active:scale-[0.98] transition disabled:opacity-60 cursor-pointer"
           >
             {submitting ? '正在验证连接...' : '验证并进入工作台'}
           </button>

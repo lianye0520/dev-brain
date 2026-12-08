@@ -1,8 +1,8 @@
 /**
  * 双端响应式应用外壳（AppShell）。
- * - 桌面端（md 及以上）：左侧固定 240px 导航栏 + 右侧工作区 + 采集器在线状态卡；
- * - 移动端（< md，如手机 PWA 睡前审阅）：顶部紧凑状态栏 + 底部安全区固定四标签切换栏；
- * - 全局 Toast 横幅用于展示编译完成、保存成功或报错反馈。
+ * - 桌面端（md 及以上）：左侧固定 240px 浅灰导航栏（Surface Inversion）+ 右侧纯净白色工作区 + 采集器在线状态卡；
+ * - 移动端（< md，如手机 PWA 睡前审阅）：顶部紧凑状态栏 + 底部安全区固定五标签切换栏；
+ * - 全局 Toast 横幅（带克制入场动效）用于展示编译完成、保存成功或报错反馈。
  */
 import type { ReactNode } from 'react';
 import {
@@ -64,15 +64,15 @@ export function AppShell({
   const isCollectorFresh = isRecentHeartbeat(collectorStatus?.lastHeartbeatAt);
 
   return (
-    <div className="min-h-[100dvh] bg-slate-50 text-slate-900 flex flex-col md:flex-row">
-      {/* 桌面端左侧固定侧边栏 */}
-      <aside className="hidden md:flex md:w-60 md:flex-col md:fixed md:inset-y-0 bg-white border-r border-slate-200 px-4 py-5 justify-between">
+    <div className="min-h-[100dvh] bg-white text-zinc-950 flex flex-col md:flex-row">
+      {/* 桌面端左侧浅灰固定侧边栏，与右侧纯净白画布形成层级反转 */}
+      <aside className="hidden md:flex md:w-60 md:flex-col md:fixed md:inset-y-0 bg-zinc-50/80 border-r border-zinc-200/80 px-3.5 py-5 justify-between">
         <div>
           <div className="flex items-center gap-2.5 px-2 mb-6">
-            <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-emerald-700 text-white flex items-center justify-center shrink-0 shadow-xs">
               <Brain size={19} weight="duotone" />
             </div>
-            <div className="text-sm font-semibold text-slate-900 leading-tight">
+            <div className="text-sm font-semibold tracking-tight text-zinc-950 leading-tight">
               DevBrain
             </div>
           </div>
@@ -88,14 +88,14 @@ export function AppShell({
                   onClick={() => onTabChange(item.id)}
                   className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition cursor-pointer ${
                     active
-                      ? 'bg-emerald-50 text-emerald-700'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                      ? 'bg-white text-zinc-950 shadow-xs ring-1 ring-zinc-950/6'
+                      : 'text-zinc-600 hover:bg-zinc-200/50 hover:text-zinc-950'
                   }`}
                 >
                   <Icon
                     size={18}
                     weight={active ? 'fill' : 'regular'}
-                    className={active ? 'text-emerald-600' : 'text-slate-500'}
+                    className={active ? 'text-emerald-700' : 'text-zinc-500'}
                   />
                   <span>{item.label}</span>
                 </button>
@@ -104,31 +104,31 @@ export function AppShell({
           </nav>
         </div>
 
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           {/* 采集器状态卡片 */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 text-xs">
+          <div className="rounded-xl border border-zinc-200/80 bg-white p-3 text-xs">
             <div className="flex items-center justify-between mb-1.5">
-              <span className="font-medium text-slate-700 flex items-center gap-1.5">
-                <Pulse size={14} className="text-slate-500" />
+              <span className="font-medium text-zinc-700 flex items-center gap-1.5">
+                <Pulse size={14} className="text-zinc-500" />
                 本地采集器
               </span>
               <span
-                className={`inline-flex items-center gap-1 font-medium ${
-                  isCollectorFresh ? 'text-emerald-700' : 'text-slate-500'
+                className={`inline-flex items-center gap-1.5 font-medium ${
+                  isCollectorFresh ? 'text-emerald-700' : 'text-zinc-500'
                 }`}
               >
                 <span
                   className={`w-2 h-2 rounded-full ${
-                    isCollectorFresh ? 'bg-emerald-500' : 'bg-slate-300'
+                    isCollectorFresh ? 'bg-emerald-600' : 'bg-zinc-300'
                   }`}
                 />
                 {isCollectorFresh ? '在线' : '离线/待机'}
               </span>
             </div>
-            <div className="text-slate-500 truncate">
+            <div className="text-zinc-600 truncate">
               {collectorStatus?.hostname ?? '尚未收到心跳'}
             </div>
-            <div className="text-slate-400 mt-0.5">
+            <div className="text-zinc-400 mt-0.5 tabular-nums">
               最近同步：{formatRelativeTime(collectorStatus?.lastSyncAt)}
             </div>
           </div>
@@ -136,7 +136,7 @@ export function AppShell({
           <button
             type="button"
             onClick={onOpenAuth}
-            className="w-full flex items-center justify-between px-3 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition cursor-pointer"
+            className="w-full flex items-center justify-between px-3 py-2 rounded-lg border border-zinc-200/80 bg-white text-xs font-medium text-zinc-600 hover:bg-zinc-100/70 hover:text-zinc-950 transition cursor-pointer"
           >
             <span className="flex items-center gap-1.5">
               <LockKey size={15} />
@@ -147,25 +147,27 @@ export function AppShell({
       </aside>
 
       {/* 移动端顶部紧凑标题栏 */}
-      <header className="md:hidden sticky top-0 z-20 bg-white/95 backdrop-blur border-b border-slate-200 px-4 h-13 flex items-center justify-between">
+      <header className="md:hidden sticky top-0 z-20 bg-white/95 backdrop-blur border-b border-zinc-200/80 px-4 h-13 flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center">
+          <div className="w-7 h-7 rounded-lg bg-emerald-700 text-white flex items-center justify-center shadow-xs">
             <Brain size={16} weight="duotone" />
           </div>
-          <span className="text-sm font-semibold text-slate-900">DevBrain</span>
+          <span className="text-sm font-semibold tracking-tight text-zinc-950">
+            DevBrain
+          </span>
         </div>
 
         <div className="flex items-center gap-2.5">
           <span
-            className={`inline-flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full border ${
+            className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-0.5 rounded-full border tabular-nums ${
               isCollectorFresh
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                : 'border-slate-200 bg-slate-50 text-slate-500'
+                ? 'border-emerald-200/80 bg-emerald-50/80 text-emerald-800'
+                : 'border-zinc-200/80 bg-zinc-50 text-zinc-500'
             }`}
           >
             <span
               className={`w-1.5 h-1.5 rounded-full ${
-                isCollectorFresh ? 'bg-emerald-500' : 'bg-slate-400'
+                isCollectorFresh ? 'bg-emerald-600' : 'bg-zinc-400'
               }`}
             />
             {isCollectorFresh ? '采集器在线' : '采集器待机'}
@@ -174,7 +176,7 @@ export function AppShell({
             type="button"
             onClick={onOpenAuth}
             aria-label="连接与口令"
-            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"
+            className="p-1.5 rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 transition cursor-pointer"
           >
             <LockKey size={18} />
           </button>
@@ -182,19 +184,19 @@ export function AppShell({
       </header>
 
       {/* 主内容区（桌面端避开左侧栏，移动端留出底部导航空间） */}
-      <main className="flex-1 md:pl-60 pb-24 md:pb-10">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-7">
+      <main className="flex-1 md:pl-60 pb-24 md:pb-12 bg-white">
+        <div className="max-w-5xl mx-auto px-4 sm:px-8 py-6 sm:py-8">
           {toast && (
             <div
-              className={`mb-4 flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
+              className={`animate-toast-in mb-5 flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
                 toast.type === 'success'
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                  : 'border-rose-200 bg-rose-50 text-rose-800'
+                  ? 'border-emerald-200/80 bg-emerald-50/80 text-emerald-900'
+                  : 'border-rose-200/80 bg-rose-50/80 text-rose-900'
               }`}
             >
               <div className="flex items-center gap-2 min-w-0">
                 {toast.type === 'success' ? (
-                  <CheckCircle size={18} className="shrink-0 text-emerald-600" />
+                  <CheckCircle size={18} className="shrink-0 text-emerald-700" />
                 ) : (
                   <Warning size={18} className="shrink-0 text-rose-600" />
                 )}
@@ -204,7 +206,7 @@ export function AppShell({
                 type="button"
                 onClick={onDismissToast}
                 aria-label="关闭提示"
-                className="p-1 rounded hover:bg-black/5 shrink-0 cursor-pointer"
+                className="p-1 rounded-md hover:bg-black/5 shrink-0 cursor-pointer transition"
               >
                 <X size={16} />
               </button>
@@ -216,7 +218,7 @@ export function AppShell({
       </main>
 
       {/* 移动端底部固定 5 标签栏（适配 iPhone 刘海/Home 条安全区，方便单手批复） */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 pb-[env(safe-area-inset-bottom)]">
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-zinc-200/80 pb-[env(safe-area-inset-bottom)]">
         <div className="grid grid-cols-5 h-14">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
@@ -226,14 +228,14 @@ export function AppShell({
                 key={item.id}
                 type="button"
                 onClick={() => onTabChange(item.id)}
-                className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition ${
-                  active ? 'text-emerald-700' : 'text-slate-500'
+                className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition cursor-pointer ${
+                  active ? 'text-emerald-700' : 'text-zinc-500'
                 }`}
               >
                 <Icon
                   size={20}
                   weight={active ? 'fill' : 'regular'}
-                  className={active ? 'text-emerald-600' : 'text-slate-500'}
+                  className={active ? 'text-emerald-700' : 'text-zinc-500'}
                 />
                 <span>{item.shortLabel}</span>
               </button>
