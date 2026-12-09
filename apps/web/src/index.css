@@ -60,6 +60,28 @@
   }
 }
 
+@keyframes devbrain-card-next {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes devbrain-card-prev {
+  from {
+    opacity: 0;
+    transform: translateX(-20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .animate-modal-in {
     animation: devbrain-modal-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -71,6 +93,14 @@
 
   .animate-panel-in {
     animation: devbrain-panel-in 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .animate-card-next {
+    animation: devbrain-card-next 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .animate-card-prev {
+    animation: devbrain-card-prev 220ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 }
 

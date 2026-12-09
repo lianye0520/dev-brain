@@ -10,6 +10,8 @@ import {
   ArrowsClockwise,
   BookOpenText,
   CalendarBlank,
+  CaretLeft,
+  CaretRight,
   CheckCircle,
   GitCommit,
   MagnifyingGlass,
@@ -43,9 +45,10 @@ interface BriefingPageProps {
   onNavigateWiki: () => void;
 }
 
-type StatusFilter = 'all' | DraftCard['reviewStatus'];
+type StatusFilter = 'all' | 'pending' | 'selected' | 'discarded';
 type SourceFilter = 'all' | SessionSource;
 type CategoryFilter = 'all' | CardCategory;
+type SlideDirection = 'next' | 'prev' | 'none';
 
 const SOURCE_ORDER: SessionSource[] = [
   'trae',
@@ -80,6 +83,9 @@ export function BriefingPage({
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [overviewExpanded, setOverviewExpanded] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [slideDirection, setSlideDirection] = useState<SlideDirection>('none');
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -102,7 +108,23 @@ export function BriefingPage({
     setCategoryFilter('all');
     setTagFilter(null);
     setSearchQuery('');
+    setOverviewExpanded(false);
+    setActiveIndex(0);
+    setSlideDirection('none');
   }, []);
+
+  /** 切换日历日期或筛选条件时，回到结果集首卡并重置滑入动画 */
+  useEffect(() => {
+    setActiveIndex(0);
+    setSlideDirection('none');
+  }, [
+    selectedDate,
+    statusFilter,
+    sourceFilter,
+    categoryFilter,
+    tagFilter,
+    searchQuery,
+  ]);
 
   const loadLatest = useCallback(async () => {
     setLoading(true);
@@ -256,6 +278,7 @@ export function BriefingPage({
   const compiledCount = cards.filter(
     (c) => c.reviewStatus === 'compiled',
   ).length;
+  const selectedCount = approvedCount + compiledCount;
   const discardedCount = cards.filter(
     (c) => c.reviewStatus === 'discarded',
   ).length;
@@ -293,7 +316,19 @@ export function BriefingPage({
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredCards = cards.filter((c) => {
-    if (statusFilter !== 'all' && c.reviewStatus !== statusFilter) return false;
+    if (statusFilter === 'pending' && c.reviewStatus !== 'pending') {
+      return false;
+    }
+    if (
+      statusFilter === 'selected' &&
+      c.reviewStatus !== 'approved' &&
+      c.reviewStatus !== 'compiled'
+    ) {
+      return false;
+    }
+    if (statusFilter === 'discarded' && c.reviewStatus !== 'discarded') {
+      return false;
+    }
     if (
       sourceFilter !== 'all' &&
       !c.sourceRefs.some((r) => r.source === sourceFilter)
@@ -311,6 +346,70 @@ export function BriefingPage({
     return true;
   });
 
+  const safeIndex =
+    filteredCards.length > 0
+      ? Math.min(activeIndex, filteredCards.length - 1)
+      : 0;
+  const currentCard = filteredCards[safeIndex] ?? null;
+
+  const goPrev = useCallback(() => {
+    if (safeIndex <= 0) return;
+    setSlideDirection('prev');
+    setActiveIndex(safeIndex - 1);
+  }, [safeIndex]);
+
+  const goNext = useCallback(() => {
+    if (safeIndex >= filteredCards.length - 1) return;
+    setSlideDirection('next');
+    setActiveIndex(safeIndex + 1);
+  }, [safeIndex, filteredCards.length]);
+
+  const jumpToIndex = useCallback(
+    (targetIdx: number) => {
+      if (targetIdx < 0 || targetIdx >= filteredCards.length) return;
+      setSlideDirection(
+        targetIdx > safeIndex ? 'next' : targetIdx < safeIndex ? 'prev' : 'none',
+      );
+      setActiveIndex(targetIdx);
+    },
+    [filteredCards.length, safeIndex],
+  );
+
+  // 支持左右方向键切卡；输入框与文本域内保持原生光标移动不抢键
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goPrev();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        goNext();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [goPrev, goNext]);
+
+  const handleViewSelected = useCallback(() => {
+    setSourceFilter('all');
+    setCategoryFilter('all');
+    setTagFilter(null);
+    setSearchQuery('');
+    setStatusFilter('selected');
+  }, []);
+
   const hasActiveFilters =
     statusFilter !== 'all' ||
     sourceFilter !== 'all' ||
@@ -325,10 +424,12 @@ export function BriefingPage({
   }> = [
     { key: 'all', label: '全部', count: cards.length },
     { key: 'pending', label: '待审', count: pendingCount },
-    { key: 'approved', label: '待入库', count: approvedCount },
-    { key: 'compiled', label: '已入库', count: compiledCount },
+    { key: 'selected', label: '已选', count: selectedCount },
     { key: 'discarded', label: '已丢弃', count: discardedCount },
   ];
+
+  const overviewText = briefing?.overview ?? '本批采集暂未产成总结概览。';
+  const overviewCollapsible = overviewText.length > 95;
 
   return (
     <div className="space-y-6">
@@ -519,7 +620,11 @@ export function BriefingPage({
                         <span>{tab.label}</span>
                         <span
                           className={
-                            active ? 'text-emerald-700' : 'text-zinc-400'
+                            tab.key === 'selected' && tab.count > 0
+                              ? 'text-emerald-700 font-semibold'
+                              : active
+                                ? 'text-emerald-700'
+                                : 'text-zinc-400'
                           }
                         >
                           {tab.count}
@@ -558,9 +663,24 @@ export function BriefingPage({
               )}
             </div>
 
-            <p className="border-l-2 border-emerald-700 pl-3.5 py-0.5 text-sm text-zinc-700 leading-relaxed">
-              {briefing.overview ?? '本批采集暂未产成总结概览。'}
-            </p>
+            <div className="border-l-2 border-emerald-700 pl-3.5 py-0.5 flex items-end justify-between gap-3">
+              <p
+                className={`text-sm text-zinc-700 leading-relaxed ${
+                  overviewExpanded || !overviewCollapsible ? '' : 'line-clamp-2'
+                }`}
+              >
+                {overviewText}
+              </p>
+              {overviewCollapsible && (
+                <button
+                  type="button"
+                  onClick={() => setOverviewExpanded((v) => !v)}
+                  className="text-xs font-medium text-emerald-700 hover:text-emerald-800 shrink-0 cursor-pointer"
+                >
+                  {overviewExpanded ? '收起' : '展开概览'}
+                </button>
+              )}
+            </div>
 
             {/* 按 Agent 来源与按主题（知识目录 + 高频标签）多维筛选条 */}
             {cards.length > 0 &&
@@ -712,37 +832,165 @@ export function BriefingPage({
             <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/40 p-7 text-center text-sm text-zinc-500">
               当日暂无待审草稿卡片。
             </div>
-          ) : filteredCards.length === 0 ? (
+          ) : !currentCard ? (
             <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/40 p-7 text-center space-y-2.5">
-              <p className="text-sm text-zinc-600">当前筛选条件下暂无卡片。</p>
+              <p className="text-sm text-zinc-600">
+                {statusFilter === 'selected'
+                  ? '今天还没有选择要入库的卡片，点击「确认入库」后可在这里集中查看。'
+                  : '当前筛选条件下暂无卡片。'}
+              </p>
               <button
                 type="button"
                 onClick={resetFilters}
                 className="inline-flex items-center rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 cursor-pointer"
               >
-                重置全部筛选
+                查看全部卡片
               </button>
             </div>
           ) : (
-            <div className="space-y-4 pb-20">
-              {filteredCards.map((card) => (
-                <DraftCardItem
-                  key={card.id}
-                  card={card}
-                  categories={categories}
-                  client={client}
-                  busy={busyCardId === card.id || submitting}
-                  onUpdate={handleUpdateCard}
-                  onSettingsUpdated={onSettingsUpdated}
-                  onNotify={onNotify}
-                />
-              ))}
+            <div className="space-y-3.5 pb-20">
+              {/* 卡片游标进度条 + 快捷跳转 */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-3">
+                  <span className="font-mono text-zinc-600 tabular-nums font-medium">
+                    第 {safeIndex + 1} / {filteredCards.length} 张
+                  </span>
+                  <div
+                    className="w-24 h-1.5 rounded-full bg-zinc-100 overflow-hidden"
+                    aria-hidden="true"
+                  >
+                    <div
+                      className="h-full rounded-full bg-emerald-600 transition-all duration-200"
+                      style={{
+                        width: `${((safeIndex + 1) / filteredCards.length) * 100}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <span className="hidden sm:inline text-zinc-400">
+                    ← / → 切卡
+                  </span>
+                  {selectedCount > 0 && statusFilter !== 'selected' && (
+                    <button
+                      type="button"
+                      onClick={handleViewSelected}
+                      className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50/80 px-2.5 py-0.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100/80 transition cursor-pointer tabular-nums"
+                    >
+                      查看已选 {selectedCount} 张
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* 已选视图下附带横向标题快速索引条，一眼看全今天挑出的卡片 */}
+              {statusFilter === 'selected' && filteredCards.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  {filteredCards.map((item, idx) => {
+                    const active = idx === safeIndex;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => jumpToIndex(idx)}
+                        title={item.title}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium shrink-0 max-w-[220px] transition cursor-pointer tabular-nums ${
+                          active
+                            ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
+                            : 'bg-white text-zinc-700 border-zinc-200/90 hover:bg-zinc-50'
+                        }`}
+                      >
+                        <span
+                          className={
+                            active ? 'text-emerald-100' : 'text-zinc-400'
+                          }
+                        >
+                          {idx + 1}.
+                        </span>
+                        <span className="truncate">{item.title}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* 单卡舞台：左右居中切卡箭头 + 中央带方向滑入动画的单张卡片 */}
+              <div className="flex items-start gap-3 sm:gap-4">
+                <button
+                  type="button"
+                  aria-label="上一张卡片"
+                  disabled={safeIndex <= 0}
+                  onClick={goPrev}
+                  className="hidden sm:inline-flex shrink-0 sticky top-48 h-10 w-10 items-center justify-center rounded-full border border-zinc-200/90 bg-white text-zinc-700 shadow-xs hover:bg-zinc-50 hover:border-zinc-300 active:scale-95 transition disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <CaretLeft size={18} weight="bold" />
+                </button>
+
+                <div className="flex-1 min-w-0">
+                  <div
+                    key={currentCard.id}
+                    className={
+                      slideDirection === 'next'
+                        ? 'animate-card-next'
+                        : slideDirection === 'prev'
+                          ? 'animate-card-prev'
+                          : ''
+                    }
+                  >
+                    <DraftCardItem
+                      card={currentCard}
+                      categories={categories}
+                      client={client}
+                      busy={busyCardId === currentCard.id || submitting}
+                      onUpdate={handleUpdateCard}
+                      onSettingsUpdated={onSettingsUpdated}
+                      onNotify={onNotify}
+                    />
+                  </div>
+
+                  {/* 移动端紧凑上下翻卡按钮 */}
+                  <div className="sm:hidden flex items-center justify-between gap-3 pt-3">
+                    <button
+                      type="button"
+                      disabled={safeIndex <= 0}
+                      onClick={goPrev}
+                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-200/90 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 disabled:opacity-35 cursor-pointer"
+                    >
+                      <CaretLeft size={14} weight="bold" />
+                      上一张
+                    </button>
+                    <span className="text-xs font-mono text-zinc-400 tabular-nums">
+                      {safeIndex + 1} / {filteredCards.length}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeIndex >= filteredCards.length - 1}
+                      onClick={goNext}
+                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-200/90 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 disabled:opacity-35 cursor-pointer"
+                    >
+                      下一张
+                      <CaretRight size={14} weight="bold" />
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  aria-label="下一张卡片"
+                  disabled={safeIndex >= filteredCards.length - 1}
+                  onClick={goNext}
+                  className="hidden sm:inline-flex shrink-0 sticky top-48 h-10 w-10 items-center justify-center rounded-full border border-zinc-200/90 bg-white text-zinc-700 shadow-xs hover:bg-zinc-50 hover:border-zinc-300 active:scale-95 transition disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <CaretRight size={18} weight="bold" />
+                </button>
+              </div>
             </div>
           )}
         </>
       )}
 
-      {/* 当存在至少 1 张已勾选入库（approved）的卡片时，底部吸底显示一键编译按钮 */}
+      {/* 当存在至少 1 张已勾选入库（approved）的卡片时，底部吸底显示查看已选与一键编译按钮 */}
       {approvedCount > 0 && (
         <div className="fixed bottom-16 md:bottom-4 inset-x-0 md:left-60 z-20 px-4 pointer-events-none">
           <div className="animate-panel-in max-w-4xl mx-auto pointer-events-auto rounded-xl border border-emerald-200 bg-white/95 backdrop-blur shadow-[0_8px_28px_-6px_rgba(9,9,11,0.12)] px-4 py-3 flex items-center justify-between gap-3">
@@ -753,14 +1001,25 @@ export function BriefingPage({
               </span>{' '}
               张卡片等待编译入库
             </div>
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => void handleSubmitReview()}
-              className="rounded-lg bg-emerald-700 px-4 py-2 text-xs sm:text-sm font-medium text-white shadow-xs hover:bg-emerald-800 active:scale-[0.98] transition disabled:opacity-60 cursor-pointer shrink-0"
-            >
-              {submitting ? '正在编译写入 Wiki...' : '提交审阅并编译入库'}
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {statusFilter !== 'selected' && (
+                <button
+                  type="button"
+                  onClick={handleViewSelected}
+                  className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs sm:text-sm font-medium text-emerald-800 hover:bg-emerald-100/80 transition cursor-pointer"
+                >
+                  查看已选
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleSubmitReview()}
+                className="rounded-lg bg-emerald-700 px-4 py-2 text-xs sm:text-sm font-medium text-white shadow-xs hover:bg-emerald-800 active:scale-[0.98] transition disabled:opacity-60 cursor-pointer"
+              >
+                {submitting ? '正在编译写入 Wiki...' : '提交审阅并编译入库'}
+              </button>
+            </div>
           </div>
         </div>
       )}
