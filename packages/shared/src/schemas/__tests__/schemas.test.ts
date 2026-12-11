@@ -11,6 +11,8 @@ import {
   BriefingStyleConfigSchema,
   CardCategorySchema,
   CardRewriteRequestSchema,
+  ClipIngestRequestSchema,
+  ClipJobRecordSchema,
   CollectorHeartbeatSchema,
   createWikiPathSchema,
   DEFAULT_BRIEFING_STYLE,
@@ -405,6 +407,46 @@ describe('@devbrain/shared schemas', () => {
         ],
       });
       expect(probeResp.agents[0]?.status).toBe('connected');
+    });
+  });
+
+  describe('ClipIngest schemas (Phase 6G)', () => {
+    it('validates clip ingest payload, defaults, and rejects invalid URLs or empty text', () => {
+      const parsed = ClipIngestRequestSchema.parse({
+        text: 'Q: 什么是 Redis 缓存击穿？\nA: 热点 key 过期瞬间大量请求穿透到 DB。',
+        url: 'https://example.feishu.cn/docx/abc123',
+        pageTitle: '后端八股整理',
+      });
+      expect(parsed.autoApprove).toBe(false);
+      expect(parsed.wait).toBe(false);
+      expect(parsed.hintTags).toEqual([]);
+
+      expect(ClipIngestRequestSchema.safeParse({ text: '   ' }).success).toBe(
+        false,
+      );
+      expect(
+        ClipIngestRequestSchema.safeParse({
+          text: 'valid content',
+          url: 'javascript:alert(1)',
+        }).success,
+      ).toBe(false);
+
+      const job = ClipJobRecordSchema.parse({
+        jobId: 'clip-1',
+        status: 'succeeded',
+        briefingDate: '2026-12-09',
+        pageTitle: '后端八股整理',
+        url: 'https://example.feishu.cn/docx/abc123',
+        snippet: 'Q: 什么是 Redis 缓存击穿？',
+        autoApprove: true,
+        cardId: 'card-1',
+        cardTitle: 'Redis 缓存击穿原理与互斥锁防护',
+        category: 'knowledge',
+        errorMessage: null,
+        createdAt: '2026-12-09T10:00:00.000Z',
+        finishedAt: '2026-12-09T10:00:02.000Z',
+      });
+      expect(job.status).toBe('succeeded');
     });
   });
 });

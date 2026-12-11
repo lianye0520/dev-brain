@@ -5,8 +5,12 @@
  */
 import { z } from 'zod';
 
-/** Agent 任务类型：distill 为每日会话蒸馏流水线，wiki_compile 为入库编译循环 */
-export const AgentRunTypeSchema = z.enum(['distill', 'wiki_compile']);
+/** Agent 任务类型：distill 为每日会话蒸馏流水线，wiki_compile 为入库编译循环，clip_ingest 为浏览器划词快车道直提炼 */
+export const AgentRunTypeSchema = z.enum([
+  'distill',
+  'wiki_compile',
+  'clip_ingest',
+]);
 export type AgentRunType = z.infer<typeof AgentRunTypeSchema>;
 
 /** 单次 Agent 运行的整体状态 */

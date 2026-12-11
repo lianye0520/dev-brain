@@ -716,4 +716,252 @@ describe('Server AI Pipeline end-to-end', () => {
       pendingSegmentCount: 1,
     });
   });
+
+  it('fast-tracks browser clips directly to structured cards without triage, supports autoApprove, deduplication, and job status polling', async () => {
+    const gateway = new ScriptedLlmGateway();
+    let callCount = 0;
+
+    gateway.onStructured = async (params) => {
+      callCount += 1;
+      expect(params.schemaName).toBe('WebClipDraftCard');
+      return {
+        object: {
+          category: 'knowledge',
+          title: `Redis 缓存雪崩与击穿防护 #${callCount}`,
+          summary: '通过随机 TTL、互斥锁与逻辑过期防止缓存大面积失效。',
+          contentMd:
+            '## 核心原理\n\n缓存雪崩是大量 key 同时过期。\n\n## 防护方案\n\nTTL 加随机抖动 + 互斥锁。',
+          tags: ['redis', 'cache'],
+          redactionWarnings: [],
+        },
+        usage: { inputTokens: 160, outputTokens: 90 },
+      };
+    };
+
+    const { app, dbHandle } = await setupPipelineHarness(gateway);
+
+    // 1. 同步等待模式 + autoApprove=true：直接落入当日简报且默认待编译入库
+    const clip1Res = await app.request('/api/ingest/clip', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        text: 'Q: 什么是缓存雪崩？\nA: 大量 key 同时过期导致请求压垮数据库，可给 TTL 加随机值。',
+        url: 'https://example.feishu.cn/docx/redis-1',
+        pageTitle: 'Redis 面试八股合集',
+        autoApprove: true,
+        date: '2026-12-09',
+        wait: true,
+      }),
+    });
+    expect(clip1Res.status).toBe(200);
+    const clip1 = await clip1Res.json();
+    expect(clip1.status).toBe('succeeded');
+    expect(clip1.deduplicated).toBe(false);
+    expect(clip1.cardId).toBeTruthy();
+    expect(clip1.category).toBe('knowledge');
+    expect(callCount).toBe(1);
+
+    // 2. 同日重复划词应幂等去重，不再重复调用 LLM
+    const dupRes = await app.request('/api/ingest/clip', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        text: 'Q: 什么是缓存雪崩？\nA: 大量 key 同时过期导致请求压垮数据库，可给 TTL 加随机值。',
+        url: 'https://example.feishu.cn/docx/redis-1',
+        date: '2026-12-09',
+      }),
+    });
+    expect(dupRes.status).toBe(200);
+    const dupJson = await dupRes.json();
+    expect(dupJson.deduplicated).toBe(true);
+    expect(dupJson.jobId).toBe(clip1.jobId);
+    expect(callCount).toBe(1);
+
+    // 3. 默认异步模式（wait=false）返回 202，后台迅速完成并通过 GET /api/ingest/clips 可查
+    const clip2Res = await app.request('/api/ingest/clip', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        text: 'Q: Redis RDB 与 AOF 有什么区别？\nA: RDB 是全量快照恢复快，AOF 是追加命令日志丢失更少。',
+        url: 'https://example.feishu.cn/docx/redis-2',
+        pageTitle: 'Redis 持久化专题',
+        date: '2026-12-09',
+      }),
+    });
+    expect([200, 202]).toContain(clip2Res.status);
+    const clip2 = await clip2Res.json();
+
+    // 轮询直到异步任务结束
+    let job2Status = clip2.status as string;
+    for (let i = 0; i < 20 && job2Status !== 'succeeded'; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+      const poll = await app.request(`/api/ingest/clips/${clip2.jobId}`);
+      expect(poll.status).toBe(200);
+      job2Status = (await poll.json()).job.status;
+    }
+    expect(job2Status).toBe('succeeded');
+
+    const listRes = await app.request('/api/ingest/clips?limit=10');
+    expect(listRes.status).toBe(200);
+    const listJson = await listRes.json();
+    expect(listJson.jobs).toHaveLength(2);
+
+    // 验证简报中落入 2 张卡片，第一张为 approved，第二张为 pending，且携带原文 URL
+    const briefingRes = await app.request('/api/briefings/2026-12-09');
+    expect(briefingRes.status).toBe(200);
+    const briefing = (await briefingRes.json()).briefing;
+    expect(briefing.cards).toHaveLength(2);
+    expect(briefing.cards[0].reviewStatus).toBe('approved');
+    expect(briefing.cards[0].sourceRefs[0]).toMatchObject({
+      source: 'web_clip',
+      url: 'https://example.feishu.cn/docx/redis-1',
+    });
+    expect(briefing.cards[1].reviewStatus).toBe('pending');
+
+    // 验证审计分段已置 done 且 rawPayload 清空，不会被晚间蒸馏重复消费
+    const segRows = dbHandle.db.select().from(rawSessionSegments).all();
+    expect(segRows).toHaveLength(2);
+    expect(segRows.every((r) => r.inboxStatus === 'done' && r.rawPayload === null)).toBe(
+      true,
+    );
+
+    // 验证运行追踪记录了 clip_ingest 任务
+    const runsRes = await app.request('/api/runs?runType=clip_ingest');
+    expect(runsRes.status).toBe(200);
+    expect((await runsRes.json()).runs).toHaveLength(2);
+  });
+
+  it('compiles multi-topic approved cards in separate topic clusters, refreshes index between clusters, and commits atomically', async () => {
+    const gateway = new ScriptedLlmGateway();
+    const clusterPrompts: string[] = [];
+    let clusterCall = 0;
+
+    gateway.onToolTurn = async (params) => {
+      const firstUserMsg = String(params.messages[0]?.content ?? '');
+      // 每次新簇的第一轮 messages.length === 1
+      if (params.messages.length === 1) {
+        clusterPrompts.push(firstUserMsg);
+        clusterCall += 1;
+        return {
+          text: '',
+          toolCalls: [
+            { toolCallId: `idx-${clusterCall}`, toolName: 'read_index', args: {} },
+          ],
+        };
+      }
+
+      if (params.messages.length === 3) {
+        // 第二簇调用 read_index 后应能立刻看到第一簇刚写入的 Redis 专题页
+        const lastToolRes = JSON.stringify(
+          params.messages[params.messages.length - 1],
+        );
+        if (clusterCall === 2) {
+          expect(lastToolRes).toContain('Redis 核心八股体系');
+        }
+
+        const isRedisCluster = firstUserMsg.includes('Redis');
+        return {
+          text: '',
+          toolCalls: [
+            {
+              toolCallId: `create-${clusterCall}`,
+              toolName: 'create_page',
+              args: isRedisCluster
+                ? {
+                    category: 'knowledge',
+                    slug: 'redis-core-guide',
+                    frontmatter: {
+                      id: 'redis-core-guide',
+                      title: 'Redis 核心八股体系',
+                      summary: '聚合缓存三害与持久化机制。',
+                      category: 'knowledge',
+                      tags: ['redis'],
+                      created_at: '2026-12-09',
+                      updated_at: '2026-12-09',
+                      sources: ['briefing-2026-12-09'],
+                    },
+                    contentMd: '## 缓存三害\n\n...\n\n## 持久化\n\n...',
+                  }
+                : {
+                    category: 'knowledge',
+                    slug: 'mysql-innodb-guide',
+                    frontmatter: {
+                      id: 'mysql-innodb-guide',
+                      title: 'MySQL InnoDB 事务与锁机制',
+                      summary: '聚合 MVCC 与间隙锁原理。',
+                      category: 'knowledge',
+                      tags: ['mysql'],
+                      created_at: '2026-12-09',
+                      updated_at: '2026-12-09',
+                      sources: ['briefing-2026-12-09'],
+                    },
+                    contentMd: '## MVCC\n\n...\n\n## 间隙锁\n\n...',
+                  },
+            },
+          ],
+        };
+      }
+
+      return {
+        text: firstUserMsg.includes('Redis')
+          ? '聚合沉淀 Redis 核心八股专题文档'
+          : '聚合沉淀 MySQL InnoDB 事务与锁专题文档',
+        toolCalls: [],
+      };
+    };
+
+    const { app, repo, wikiStore } = await setupPipelineHarness(gateway);
+    const briefing = repo.createOrGetBriefing(
+      'local',
+      '2026-12-09',
+      'ready_for_review',
+    );
+
+    const cardSpecs = [
+      { title: 'Redis 缓存击穿与互斥锁', tags: ['redis'] },
+      { title: 'Redis RDB 与 AOF 持久化', tags: ['redis'] },
+      { title: 'MySQL InnoDB MVCC 原理', tags: ['mysql'] },
+      { title: 'MySQL 间隙锁解决幻读', tags: ['mysql'] },
+    ];
+    for (const spec of cardSpecs) {
+      repo.createDraftCard({
+        briefingId: briefing.id,
+        userId: 'local',
+        category: 'knowledge',
+        title: spec.title,
+        summary: spec.title,
+        contentMd: `## ${spec.title}\n\n详细要点`,
+        tags: spec.tags,
+        sourceRefs: [],
+        reviewStatus: 'approved',
+      });
+    }
+
+    const res = await app.request(
+      `/api/briefings/${briefing.id}/submit-review`,
+      { method: 'POST' },
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+
+    expect(clusterPrompts).toHaveLength(2);
+    expect(clusterPrompts[0]).toContain('第 1/2 组');
+    expect(clusterPrompts[1]).toContain('第 2/2 组');
+    expect(json.compiled).toBe(true);
+    expect(json.compiledCardIds).toHaveLength(4);
+    expect(json.changedFiles.sort()).toEqual([
+      'knowledge/mysql-innodb-guide.md',
+      'knowledge/redis-core-guide.md',
+    ]);
+    await expect(wikiStore.ensureCleanWorkspace()).resolves.toBeUndefined();
+
+    // 验证 Trace 中记录了分簇规划步骤
+    const runDetailRes = await app.request(`/api/runs/${json.run.id}`);
+    const runDetail = (await runDetailRes.json()).run;
+    expect(
+      runDetail.steps.some(
+        (s: { stepName: string }) => s.stepName === 'wiki_compile.cluster_plan',
+      ),
+    ).toBe(true);
+  });
 });

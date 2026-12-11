@@ -16,6 +16,7 @@ export const SessionSourceSchema = z.enum([
   'trae',
   'workbuddy',
   'manual',
+  'web_clip',
 ]);
 export type SessionSource = z.infer<typeof SessionSourceSchema>;
 

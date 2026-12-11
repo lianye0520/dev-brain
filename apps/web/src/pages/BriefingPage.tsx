@@ -55,6 +55,7 @@ const SOURCE_ORDER: SessionSource[] = [
   'workbuddy',
   'gemini',
   'codex',
+  'web_clip',
   'manual',
 ];
 
@@ -63,6 +64,7 @@ const SOURCE_LABELS: Record<SessionSource, string> = {
   gemini: 'Gemini',
   trae: 'Trae CN',
   workbuddy: 'WorkBuddy',
+  web_clip: '浏览器划词',
   manual: '手动投喂',
 };
 

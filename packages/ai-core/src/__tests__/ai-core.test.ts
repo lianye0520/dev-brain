@@ -13,14 +13,19 @@ import type {
 } from '@devbrain/shared';
 import {
   buildAbstractSystemPrompt,
+  buildCompilerSystemPrompt,
   buildTriageSystemPrompt,
   chunkSessionSegments,
+  clusterCardsForCompilation,
+  computeCompilerBudget,
   DistillationPipeline,
+  extractClipCard,
   InMemoryTraceRecorder,
   rewriteCardAndProposeRules,
   WikiCompilerAgent,
   WikiCompilerBudgetError,
   WikiCompilerMaxStepsError,
+  type CompileCardInput,
   type GenerateStructuredParams,
   type GenerateToolTurnParams,
   type LlmGateway,
@@ -1052,6 +1057,233 @@ describe('@devbrain/ai-core', () => {
         capturedSystems.find((c) => c.schemaName === 'DailyBriefingDrafts')
           ?.system,
       ).toContain('学术论文盲审与消融实验');
+    });
+  });
+
+  describe('Phase 6G: Clip fast-track & Clustered Wiki compilation', () => {
+    it('extracts a structured card directly from clipped text without triage, merges tags, and appends source URL', async () => {
+      let structuredCalls = 0;
+      let capturedSystem = '';
+      const gateway = new MockLlmGateway({
+        onStructured: async (params) => {
+          structuredCalls += 1;
+          capturedSystem = params.system;
+          expect(params.schemaName).toBe('WebClipDraftCard');
+          return {
+            object: {
+              category: 'knowledge',
+              title: 'Redis 缓存穿透、击穿与雪崩的区别与治理方案',
+              summary: '分别通过布隆过滤器/空值缓存、互斥锁/逻辑过期、随机 TTL 治理三类缓存异常。',
+              contentMd:
+                '## 核心概念\n\n- **缓存穿透**：查询不存在的数据直击 DB。\n- **缓存击穿**：热点 key 过期瞬间并发穿透。',
+              tags: ['#Redis', 'Cache', 'redis'],
+              redactionWarnings: [],
+            },
+            usage: { inputTokens: 220, outputTokens: 130 },
+          };
+        },
+      });
+
+      const trace = new InMemoryTraceRecorder();
+      const res = await extractClipCard({
+        text: '问：Redis 缓存穿透、击穿和雪崩有什么区别？\n答：穿透是查不存在的 key，可用布隆过滤器；击穿是热点 key 失效，可用互斥锁。',
+        url: 'https://example.feishu.cn/docx/redis-bagu',
+        pageTitle: '后端高频八股笔记',
+        hintTags: ['interview-prep', 'Redis'],
+        briefingDate: '2026-12-09',
+        sourceRef: {
+          segmentId: 'seg-clip-1',
+          source: 'web_clip',
+          externalSessionId: 'clip-abc123',
+          capturedAt: '2026-12-09T09:00:00.000Z',
+          url: 'https://example.feishu.cn/docx/redis-bagu',
+          pageTitle: '后端高频八股笔记',
+        },
+        gateway,
+        trace,
+      });
+
+      expect(structuredCalls).toBe(1);
+      expect(capturedSystem).toContain('活跃知识大目录');
+      expect(capturedSystem).toContain('knowledge');
+      expect(res.card.category).toBe('knowledge');
+      expect(res.card.tags).toEqual(['redis', 'cache', 'interview-prep']);
+      expect(res.card.contentMd).toContain(
+        '> 来源：[后端高频八股笔记](https://example.feishu.cn/docx/redis-bagu)',
+      );
+      expect(res.card.sourceRefs[0]?.url).toBe(
+        'https://example.feishu.cn/docx/redis-bagu',
+      );
+      expect(trace.getSteps()).toHaveLength(1);
+      expect(trace.getSteps()[0]?.stepName).toBe('clip.extract');
+    });
+
+    it('clusters related cards by category, shared tags, and title keywords while scaling compiler budget', () => {
+      const makeCard = (
+        id: string,
+        category: CardCategory,
+        title: string,
+        tags: string[],
+      ): CompileCardInput => ({
+        id,
+        category,
+        title,
+        summary: title,
+        contentMd: `## ${title}\n\n内容`,
+        tags,
+        userNote: null,
+        briefingDate: '2026-12-09',
+      });
+
+      const cards: CompileCardInput[] = [
+        makeCard('r1', 'knowledge', 'Redis 缓存穿透与布隆过滤器', ['redis', '八股']),
+        makeCard('r2', 'knowledge', 'Redis RDB 与 AOF 持久化机制', ['Redis', 'persistence']),
+        makeCard('r3', 'knowledge', 'Redis 集群槽位迁移原理', ['cluster']),
+        makeCard('m1', 'knowledge', 'MySQL InnoDB MVCC 实现原理', ['mysql', '八股']),
+        makeCard('m2', 'knowledge', 'MySQL 间隙锁与幻读治理', ['mysql', 'lock']),
+        makeCard('c1', 'career', 'Redis 大 Key 治理压测实战', ['redis']),
+      ];
+
+      const clusters = clusterCardsForCompilation(cards);
+      // knowledge 下 Redis 三题应聚为一簇（r1/r2 共享 redis 标签，r3 标题含 redis），
+      // MySQL 两题聚为一簇（共享 mysql，不会被通用标签「八股」误与 Redis 连在一起），
+      // career 单独分簇
+      expect(clusters).toHaveLength(3);
+      expect(clusters[0]?.category).toBe('knowledge');
+      expect(clusters[0]?.cards.map((c) => c.id)).toEqual(['r1', 'r2', 'r3']);
+      expect(clusters[0]?.sharedTags).toContain('redis');
+
+      expect(clusters[1]?.category).toBe('knowledge');
+      expect(clusters[1]?.cards.map((c) => c.id)).toEqual(['m1', 'm2']);
+      expect(clusters[1]?.sharedTags).toContain('mysql');
+
+      expect(clusters[2]?.category).toBe('career');
+      expect(clusters[2]?.cards.map((c) => c.id)).toEqual(['c1']);
+
+      // 超大主题簇按 maxClusterSize 拆批，确保全部卡片不丢不重
+      const splitClusters = clusterCardsForCompilation(
+        Array.from({ length: 10 }, (_, idx) =>
+          makeCard(`k${idx}`, 'knowledge', `Redis 题目 ${idx}`, ['redis']),
+        ),
+        { maxClusterSize: 4 },
+      );
+      expect(splitClusters.map((c) => c.cards.length)).toEqual([4, 4, 2]);
+
+      // 动态预算：1 张保持 12/80k，多张按数量合理放宽并有封顶
+      expect(computeCompilerBudget(1)).toEqual({
+        maxSteps: 12,
+        maxTotalTokens: 80_000,
+      });
+      expect(computeCompilerBudget(6)).toEqual({
+        maxSteps: 26,
+        maxTotalTokens: 192_000,
+      });
+      expect(computeCompilerBudget(20)).toEqual({
+        maxSteps: 36,
+        maxTotalTokens: 240_000,
+      });
+    });
+
+    it('embeds aggregation instructions in compiler prompt and honors per-call cluster context & maxSteps', async () => {
+      const system = buildCompilerSystemPrompt([]);
+      expect(system).toContain('【同类知识点聚合与体系化沉淀铁律');
+      expect(system).toContain('禁止碎片化散落文件');
+
+      const backend = new InMemoryWikiBackend();
+      let seenUserPrompt = '';
+      const gateway = new MockLlmGateway({
+        onToolTurn: async (params, idx) => {
+          if (idx === 0) {
+            seenUserPrompt = String(params.messages[0]?.content ?? '');
+            return {
+              text: '',
+              toolCalls: [{ toolCallId: 't1', toolName: 'read_index', args: {} }],
+            };
+          }
+          if (idx === 1) {
+            return {
+              text: '',
+              toolCalls: [
+                {
+                  toolCallId: 't2',
+                  toolName: 'search_wiki',
+                  args: { query: 'redis' },
+                },
+              ],
+            };
+          }
+          if (idx === 2) {
+            return {
+              text: '',
+              toolCalls: [
+                {
+                  toolCallId: 't3',
+                  toolName: 'create_page',
+                  args: {
+                    category: 'knowledge',
+                    slug: 'redis-interview-core',
+                    frontmatter: {
+                      id: 'redis-interview-core',
+                      title: 'Redis 核心机制与高频问题体系',
+                      summary: '系统归纳缓存三害与持久化原理。',
+                      category: 'knowledge',
+                      tags: ['redis'],
+                      created_at: '2026-12-09',
+                      updated_at: '2026-12-09',
+                      sources: ['briefing-2026-12-09'],
+                    },
+                    contentMd: '## 缓存三害\n\n...\n\n## 持久化机制\n\n...',
+                  },
+                },
+              ],
+            };
+          }
+          return { text: '聚合沉淀 Redis 核心机制专题文档', toolCalls: [] };
+        },
+      });
+
+      // 默认 maxSteps 仅 2，但单次 compile 传入 maxSteps: 5 应顺利完成 4 步循环
+      const agent = new WikiCompilerAgent(gateway, { maxSteps: 2 });
+      const trace = new InMemoryTraceRecorder();
+      const res = await agent.compile({
+        cards: [
+          {
+            id: 'r1',
+            category: 'knowledge',
+            title: 'Redis 缓存穿透',
+            summary: '布隆过滤器',
+            contentMd: '内容1',
+            tags: ['redis'],
+            userNote: null,
+            briefingDate: '2026-12-09',
+          },
+          {
+            id: 'r2',
+            category: 'knowledge',
+            title: 'Redis 持久化',
+            summary: 'RDB 与 AOF',
+            contentMd: '内容2',
+            tags: ['redis'],
+            userNote: null,
+            briefingDate: '2026-12-09',
+          },
+        ],
+        backend,
+        trace,
+        maxSteps: 5,
+        clusterContext: {
+          clusterIndex: 1,
+          totalClusters: 2,
+          topicLabel: 'redis',
+          sharedTags: ['redis'],
+        },
+      });
+
+      expect(seenUserPrompt).toContain('第 1/2 组');
+      expect(seenUserPrompt).toContain('共享标签：redis');
+      expect(seenUserPrompt).toContain('聚合写入同一份体系化专题 Wiki 文档');
+      expect(res.mutatedPaths).toEqual(['knowledge/redis-interview-core.md']);
+      expect(res.stepsExecuted).toBe(4);
     });
   });
 });

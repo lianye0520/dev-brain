@@ -63,12 +63,14 @@ export const CardReviewStatusSchema = z.enum([
 ]);
 export type CardReviewStatus = z.infer<typeof CardReviewStatusSchema>;
 
-/** 卡片追溯来源：记录卡片提炼自哪几段采集增量 */
+/** 卡片追溯来源：记录卡片提炼自哪几段采集增量或浏览器划词页面 */
 export const SourceRefSchema = z.object({
   segmentId: z.string().min(1),
   source: SessionSourceSchema,
   externalSessionId: z.string().min(1),
   capturedAt: z.string().datetime(),
+  url: z.string().url().optional(),
+  pageTitle: z.string().optional(),
 });
 export type SourceRef = z.infer<typeof SourceRefSchema>;
 

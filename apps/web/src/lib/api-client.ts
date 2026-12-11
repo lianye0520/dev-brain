@@ -14,6 +14,9 @@ import type {
   CardCategory,
   CardRewriteRequest,
   CardRewriteResponse,
+  ClipIngestRequest,
+  ClipIngestResponse,
+  ClipJobRecord,
   DailyBriefing,
   DraftCard,
   ManualIngestRequest,
@@ -182,6 +185,21 @@ export class DevBrainApiClient {
       method: 'POST',
       body: JSON.stringify(input),
     });
+  }
+
+  /** 浏览器划词快车道收录（跳过降噪直接提炼成卡） */
+  ingestClip(input: Partial<ClipIngestRequest> & { text: string }) {
+    return this.request<ClipIngestResponse>('/api/ingest/clip', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  /** 查询近期划词快车道任务状态 */
+  listClipJobs(limit = 20) {
+    return this.request<{ jobs: ClipJobRecord[] }>(
+      `/api/ingest/clips?limit=${encodeURIComponent(String(limit))}`,
+    );
   }
 
   listWikiPages(params: { category?: CardCategory; q?: string } = {}) {

@@ -42,6 +42,14 @@ export interface WikiCompilerOptions {
   maxTotalTokens?: number;
 }
 
+/** 分簇编译上下文（由服务端按目录与共享标签聚类后透传，引导 Agent 聚合沉淀） */
+export interface WikiCompileClusterContext {
+  clusterIndex: number;
+  totalClusters: number;
+  topicLabel: string;
+  sharedTags: string[];
+}
+
 /** 编译完成输出 */
 export interface WikiCompileResult {
   commitSummary: string;
@@ -95,11 +103,17 @@ export function buildCompilerSystemPrompt(
 【允许写入的知识大目录】
 ${activeDirList}${archivedNote}
 
+【同类知识点聚合与体系化沉淀铁律（核心要求）】
+- **禁止碎片化散落文件**：如果本批有多张卡片属于同一技术专题或关联知识点（例如多道 Redis 缓存/持久化/集群八股题、多道 MySQL 索引/MVCC/锁机制问答、多篇同一框架的实践笔记），**必须优先聚合成 1 篇体系化专题文档**（例如 \`knowledge/redis-core-mechanisms.md\`），在文档内用清晰的 \`##\` / \`###\` 分节组织每道核心问答与原理对比，绝不要为每道小题单独建一个零碎文件。
+- **跨天增量融合既有词条**：调用 read_index / search_wiki 发现已有同专题文档时，务必先 read_page 阅读全文，再通过 update_page 将今天的新问答/新细节有机融入对应章节（合并去重、理顺层级），让专题 Wiki 越积越系统。
+- **独立主题才建新页**：仅当卡片主题与既有词条以及同批其他卡片都明显独立时，才调用 create_page 创建新文档。
+- **规范化 tags**：保持 frontmatter.tags 简洁稳定（如 \`redis\`、\`mysql\`、\`jvm\`），确保后续跨天搜索能够命中同一份专题文档。
+
 【工作流程（务必遵守）】
-1. 先调用 read_index 和/或 search_wiki 检查知识库里是否已有相同或高度相关的词条。
+1. 先调用 read_index 和/或 search_wiki 检查知识库里是否已有相同或高度相关的专题词条。
 2. 若发现高度相关的已有词条，先调用 read_page 阅读全文，再决定是调用 update_page 将新知识增量合并进去，还是主题足够独立时调用 create_page 新建词条。
 3. 执行 update_page 时：
-   - 必须保留原有有价值的历史细节、踩坑结论与来源；
+   - 必须保留原有有价值的历史细节、踩坑结论、原文出处链接与来源；
    - 更新 frontmatter.updated_at 为本次简报日期，并将本次 sources（例如 "briefing-2026-12-06"）去重追加进 frontmatter.sources；
    - 保持 frontmatter.id 与文件路径 slug 完全一致。
 4. 如果卡片附带了【用户最高优先级补充备注（userNote）】，其权重高于草稿正文，务必重点融入最终词条的成果或结论中。
@@ -130,11 +144,17 @@ export class WikiCompilerAgent {
     backend: WikiToolBackend;
     categories?: KnowledgeCategoryConfig[];
     trace: TraceRecorder;
+    maxSteps?: number;
+    maxTotalTokens?: number;
+    clusterContext?: WikiCompileClusterContext;
   }): Promise<WikiCompileResult> {
     const { cards, backend, trace } = params;
     if (cards.length === 0) {
       throw new Error('WikiCompilerAgent requires at least one approved card');
     }
+
+    const effectiveMaxSteps = params.maxSteps ?? this.maxSteps;
+    const effectiveMaxTokens = params.maxTotalTokens ?? this.maxTotalTokens;
 
     const configured =
       params.categories && params.categories.length > 0
@@ -164,11 +184,11 @@ export class WikiCompilerAgent {
     const messages: CoreMessage[] = [
       {
         role: 'user',
-        content: buildCompileUserPrompt(cards),
+        content: buildCompileUserPrompt(cards, params.clusterContext),
       },
     ];
 
-    for (let step = 0; step < this.maxSteps; step += 1) {
+    for (let step = 0; step < effectiveMaxSteps; step += 1) {
       const turnStart = Date.now();
       const turn = await this.gateway.generateToolTurn({
         role: 'smart',
@@ -185,7 +205,7 @@ export class WikiCompilerAgent {
         stepName: 'wiki_compile.llm_turn',
         toolName: turn.modelId,
         inputSummary: summarizeText(
-          `turn ${step + 1}/${this.maxSteps}, messages=${messages.length}`,
+          `${params.clusterContext ? `[簇 ${params.clusterContext.clusterIndex}/${params.clusterContext.totalClusters}: ${params.clusterContext.topicLabel}] ` : ''}turn ${step + 1}/${effectiveMaxSteps}, messages=${messages.length}`,
         ),
         outputSummary: summarizeText(
           turn.toolCalls.length > 0
@@ -198,15 +218,15 @@ export class WikiCompilerAgent {
         status: 'succeeded',
       });
 
-      if (combinedTokens > this.maxTotalTokens) {
-        throw new WikiCompilerBudgetError(combinedTokens, this.maxTotalTokens);
+      if (combinedTokens > effectiveMaxTokens) {
+        throw new WikiCompilerBudgetError(combinedTokens, effectiveMaxTokens);
       }
 
       // 模型不再请求任何工具调用，说明它认为已经完成
       if (turn.toolCalls.length === 0) {
         if (mutatedPaths.size === 0) {
           // 如果模型还没写入任何文件就结束，允许给一次明确纠偏提示（若已纠偏过则直接报错）
-          if (!nudgedForEmptyWrite && step + 1 < this.maxSteps) {
+          if (!nudgedForEmptyWrite && step + 1 < effectiveMaxSteps) {
             nudgedForEmptyWrite = true;
             if (turn.text) {
               messages.push({ role: 'assistant', content: turn.text });
@@ -312,11 +332,14 @@ export class WikiCompilerAgent {
       messages.push({ role: 'tool', content: toolResults });
     }
 
-    throw new WikiCompilerMaxStepsError(this.maxSteps);
+    throw new WikiCompilerMaxStepsError(effectiveMaxSteps);
   }
 }
 
-function buildCompileUserPrompt(cards: CompileCardInput[]): string {
+function buildCompileUserPrompt(
+  cards: CompileCardInput[],
+  clusterContext?: WikiCompileClusterContext,
+): string {
   const blocks = cards.map((card, idx) => {
     const lines = [
       `## 卡片 ${idx + 1}: ${card.title}`,
@@ -336,5 +359,9 @@ function buildCompileUserPrompt(cards: CompileCardInput[]): string {
     return lines.join('\n');
   });
 
-  return `本次共有 ${cards.length} 张人工已批准入库的卡片，请先检索现有 Wiki 目录后完成新建或增量合并：\n\n${blocks.join('\n\n---\n\n')}`;
+  const clusterHeader = clusterContext
+    ? `【主题簇提示】这是分批编译的第 ${clusterContext.clusterIndex}/${clusterContext.totalClusters} 组（主题：${clusterContext.topicLabel}${clusterContext.sharedTags.length > 0 ? `；共享标签：${clusterContext.sharedTags.join(', ')}` : ''}）。${cards.length >= 2 ? '本组卡片高度相关，请优先聚合写入同一份体系化专题 Wiki 文档（或增量合并进既有同专题文档），切勿拆成零碎单题文件。' : ''}\n\n`
+    : '';
+
+  return `${clusterHeader}本次共有 ${cards.length} 张人工已批准入库的卡片，请先检索现有 Wiki 目录后完成新建或增量合并：\n\n${blocks.join('\n\n---\n\n')}`;
 }

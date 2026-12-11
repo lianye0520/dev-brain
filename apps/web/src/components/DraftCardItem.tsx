@@ -148,12 +148,28 @@ export function DraftCardItem({
           )}
           {card.sourceRefs.length > 0 && (
             <span
-              title={`源自 ${card.sourceRefs.length} 段会话切片`}
-              className="text-xs text-zinc-400 tabular-nums"
+              title={`源自 ${card.sourceRefs.length} 段素材`}
+              className="text-xs text-zinc-400 tabular-nums inline-flex items-center gap-1.5"
             >
-              {card.sourceRefs.length > 1
-                ? `${formatSourceSummary(card.sourceRefs)} · ${card.sourceRefs.length} 段`
-                : formatSourceSummary(card.sourceRefs)}
+              <span>
+                {card.sourceRefs.length > 1
+                  ? `${formatSourceSummary(card.sourceRefs)} · ${card.sourceRefs.length} 段`
+                  : formatSourceSummary(card.sourceRefs)}
+              </span>
+              {card.sourceRefs.find((r) => r.url)?.url && (
+                <a
+                  href={card.sourceRefs.find((r) => r.url)!.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-emerald-700 hover:underline truncate max-w-[180px]"
+                  title={
+                    card.sourceRefs.find((r) => r.url)?.pageTitle ||
+                    card.sourceRefs.find((r) => r.url)?.url
+                  }
+                >
+                  原文链接
+                </a>
+              )}
             </span>
           )}
           {!expanded && card.redactionWarnings.length > 0 && (
@@ -435,9 +451,20 @@ export function DraftCardItem({
   );
 }
 
+const SOURCE_DISPLAY_LABELS: Record<SourceRef['source'], string> = {
+  codex: 'Codex',
+  gemini: 'Gemini',
+  trae: 'Trae CN',
+  workbuddy: 'WorkBuddy',
+  web_clip: '浏览器划词',
+  manual: '手动投喂',
+};
+
 /** 将来源段归并成「工具名 · 原对话日期（或日期区间）」短标签，避免跨天补采混淆时间 */
 function formatSourceSummary(refs: SourceRef[]): string {
-  const sources = Array.from(new Set(refs.map((r) => r.source))).join(' / ');
+  const sources = Array.from(
+    new Set(refs.map((r) => SOURCE_DISPLAY_LABELS[r.source] ?? r.source)),
+  ).join(' / ');
   const currentYear = String(new Date().getFullYear());
   const localDates = Array.from(
     new Set(

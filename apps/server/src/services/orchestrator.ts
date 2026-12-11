@@ -6,9 +6,14 @@
  * 2. 审阅提交入库（应用人机决策 -> 检查干净工作区 -> Wiki Tool-Use 编译 -> 原子 Git 提交 -> 失败自动清场）；
  * 3. 内存互斥锁防止定时任务与前端手动触发同时并发重入。
  */
+import crypto from 'node:crypto';
 import {
+  clusterCardsForCompilation,
+  computeCompilerBudget,
   DistillationPipeline,
+  extractClipCard,
   rewriteCardAndProposeRules,
+  summarizeText,
   WikiCompilerAgent,
   type LlmGateway,
   type TraceRecorder,
@@ -18,6 +23,9 @@ import type {
   AgentRun,
   CardRewriteRequest,
   CardRewriteResponse,
+  ClipIngestRequest,
+  ClipIngestResponse,
+  ClipJobRecord,
   DailyBriefing,
   SessionSource,
   SubmitReviewRequest,
@@ -56,8 +64,17 @@ export interface OrchestratorOptions {
   now?: () => Date;
 }
 
+/** 近期划词任务在内存中的最大保留条数 */
+const MAX_CLIP_JOB_HISTORY = 100;
+
+interface InternalClipJob {
+  userId: string;
+  contentHash: string;
+  record: ClipJobRecord;
+}
+
 /**
- * 负责协调蒸馏、Wiki 编译与运行追踪记录的核心编排服务。
+ * 负责协调蒸馏、划词快车道、Wiki 分簇编译与运行追踪记录的核心编排服务。
  */
 export class AgentOrchestrator {
   private distillInFlight = false;
@@ -66,6 +83,8 @@ export class AgentOrchestrator {
   private readonly compilerAgent: WikiCompilerAgent;
   private readonly leaseTtlMs: number;
   private readonly getNow: () => Date;
+  private readonly clipJobs: InternalClipJob[] = [];
+  private readonly pendingClipPromises = new Set<Promise<void>>();
 
   constructor(
     private readonly repo: ServerRepository,
@@ -324,28 +343,82 @@ export class AgentOrchestrator {
         this.wikiStore.setCategories(settings.categories);
         await this.wikiStore.ensureCategoryDirs();
 
-        const compileRes = await this.compilerAgent.compile({
-          cards: approvedCards.map((card) => ({
-            id: card.id,
-            category: card.category,
-            title: card.title,
-            summary: card.summary,
-            contentMd: card.contentMd,
-            tags: card.tags,
-            userNote: card.userNote,
-            briefingDate: existingBriefing.briefingDate,
-          })),
-          backend: this.wikiStore,
-          categories: settings.categories,
-          trace,
-        });
+        const compileInputs = approvedCards.map((card) => ({
+          id: card.id,
+          category: card.category,
+          title: card.title,
+          summary: card.summary,
+          contentMd: card.contentMd,
+          tags: card.tags,
+          userNote: card.userNote,
+          briefingDate: existingBriefing.briefingDate,
+        }));
 
-        totalInputTokens = compileRes.totalUsage.inputTokens;
-        totalOutputTokens = compileRes.totalUsage.outputTokens;
-
+        // 按目录与共享标签将本批已批准卡片划分为主题簇，分别编译并动态放宽步数/Token 预算
+        const clusters = clusterCardsForCompilation(compileInputs);
         const existingCommits = this.repo.listWikiCommits(userId);
+
+        if (clusters.length > 1) {
+          await trace.recordStep({
+            stepName: 'wiki_compile.cluster_plan',
+            toolName: 'clusterCardsForCompilation',
+            inputSummary: summarizeText(
+              `共 ${compileInputs.length} 张已批准卡片`,
+            ),
+            outputSummary: summarizeText(
+              `划分为 ${clusters.length} 个主题簇: ${clusters.map((cl) => `[${cl.category}] ${cl.topicLabel}(${cl.cards.length}张)`).join(' | ')}`,
+            ),
+            inputTokens: 0,
+            outputTokens: 0,
+            durationMs: 0,
+            status: 'succeeded',
+          });
+        }
+
+        const commitSummaries: string[] = [];
+        const allMutatedPaths = new Set<string>();
+
+        for (let idx = 0; idx < clusters.length; idx += 1) {
+          const cluster = clusters[idx]!;
+          // 多簇连续编译时，在后续簇开始前刷新 index.md，确保 read_index 能立即感知前面簇新建的专题文档
+          if (idx > 0) {
+            await this.wikiStore.rebuildIndexAndLog(existingCommits);
+          }
+
+          const budget = computeCompilerBudget(cluster.cards.length);
+          const compileRes = await this.compilerAgent.compile({
+            cards: cluster.cards,
+            backend: this.wikiStore,
+            categories: settings.categories,
+            trace,
+            maxSteps: budget.maxSteps,
+            maxTotalTokens: budget.maxTotalTokens,
+            clusterContext:
+              clusters.length > 1 || cluster.cards.length >= 2
+                ? {
+                    clusterIndex: cluster.index,
+                    totalClusters: clusters.length,
+                    topicLabel: cluster.topicLabel,
+                    sharedTags: cluster.sharedTags,
+                  }
+                : undefined,
+          });
+
+          totalInputTokens += compileRes.totalUsage.inputTokens;
+          totalOutputTokens += compileRes.totalUsage.outputTokens;
+          commitSummaries.push(compileRes.commitSummary);
+          for (const p of compileRes.mutatedPaths) {
+            allMutatedPaths.add(p);
+          }
+        }
+
+        const mergedSummary =
+          commitSummaries.length === 1
+            ? commitSummaries[0]!
+            : commitSummaries.join('；');
+
         const gitCommit = await this.wikiStore.commitChanges({
-          summary: compileRes.commitSummary,
+          summary: mergedSummary,
           existingCommits,
         });
 
@@ -354,7 +427,7 @@ export class AgentOrchestrator {
           userId,
           briefingId,
           commitHash: gitCommit.commitHash,
-          summary: compileRes.commitSummary,
+          summary: mergedSummary,
           changedFiles: gitCommit.changedFiles,
           cardIds: compiledCardIds,
         });
@@ -430,6 +503,258 @@ export class AgentOrchestrator {
       includeStyleProposals: request.includeStyleProposals,
       gateway: this.llmGateway,
     });
+  }
+
+  /**
+   * 浏览器划词快车道（Phase 6G）：
+   * - 跳过聊天降噪（Triage），在后台直接将划词内容结构化为 1 张草稿卡片并按活跃目录自动归类；
+   * - 默认立即返回 queued 任务状态（不阻塞浏览器阅读），当 request.wait=true 时同步等待成卡完成；
+   * - 同一自然日内重复划选相同内容自动幂等去重。
+   */
+  async submitWebClip(
+    userId: string,
+    request: ClipIngestRequest,
+  ): Promise<ClipIngestResponse> {
+    const now = this.getNow();
+    const settings = this.repo.getSettings(userId);
+    const targetDate =
+      request.date ?? formatDateInTimezone(now, settings.schedule.timezone);
+    const normalizedText = request.text.trim();
+    const contentHash = crypto
+      .createHash('sha256')
+      .update(`${normalizedText}\n${request.url ?? ''}`)
+      .digest('hex');
+
+    // 同日相同内容幂等去重（正在处理中或已成功直接返回既有任务）
+    const existing = this.clipJobs.find(
+      (entry) =>
+        entry.userId === userId &&
+        entry.record.briefingDate === targetDate &&
+        entry.contentHash === contentHash &&
+        entry.record.status !== 'failed',
+    );
+    if (existing) {
+      return {
+        jobId: existing.record.jobId,
+        status: existing.record.status,
+        deduplicated: true,
+        briefingDate: existing.record.briefingDate,
+        cardId: existing.record.cardId,
+        cardTitle: existing.record.cardTitle,
+        category: existing.record.category,
+        errorMessage: existing.record.errorMessage,
+      };
+    }
+
+    const jobId = crypto.randomUUID();
+    const snippet =
+      normalizedText.length > 120
+        ? `${normalizedText.slice(0, 119)}…`
+        : normalizedText;
+    const entry: InternalClipJob = {
+      userId,
+      contentHash,
+      record: {
+        jobId,
+        status: 'queued',
+        briefingDate: targetDate,
+        pageTitle: request.pageTitle?.trim() || null,
+        url: request.url?.trim() || null,
+        snippet,
+        autoApprove: request.autoApprove,
+        cardId: null,
+        cardTitle: null,
+        category: null,
+        errorMessage: null,
+        createdAt: now.toISOString(),
+        finishedAt: null,
+      },
+    };
+    this.clipJobs.unshift(entry);
+    if (this.clipJobs.length > MAX_CLIP_JOB_HISTORY) {
+      this.clipJobs.length = MAX_CLIP_JOB_HISTORY;
+    }
+
+    const jobPromise = this.runClipExtractionJob(
+      userId,
+      entry,
+      request,
+      now.toISOString(),
+    ).finally(() => {
+      this.pendingClipPromises.delete(jobPromise);
+    });
+    this.pendingClipPromises.add(jobPromise);
+
+    if (request.wait) {
+      await jobPromise;
+    }
+
+    return {
+      jobId: entry.record.jobId,
+      status: entry.record.status,
+      deduplicated: false,
+      briefingDate: entry.record.briefingDate,
+      cardId: entry.record.cardId,
+      cardTitle: entry.record.cardTitle,
+      category: entry.record.category,
+      errorMessage: entry.record.errorMessage,
+    };
+  }
+
+  /** 列出近期浏览器划词快车道任务状态（供插件 Popup 与 Web 页轮询） */
+  listClipJobs(userId: string, limit = 20): ClipJobRecord[] {
+    return this.clipJobs
+      .filter((entry) => entry.userId === userId)
+      .slice(0, Math.min(100, Math.max(1, limit)))
+      .map((entry) => ({ ...entry.record }));
+  }
+
+  /** 查询单个划词快车道任务状态 */
+  getClipJob(userId: string, jobId: string): ClipJobRecord | null {
+    const found = this.clipJobs.find(
+      (entry) => entry.userId === userId && entry.record.jobId === jobId,
+    );
+    return found ? { ...found.record } : null;
+  }
+
+  /** 等待所有正在后台执行的划词任务收尾（供集成测试与优雅停机使用） */
+  async waitForPendingClips(): Promise<void> {
+    if (this.pendingClipPromises.size === 0) return;
+    await Promise.allSettled([...this.pendingClipPromises]);
+  }
+
+  private async runClipExtractionJob(
+    userId: string,
+    entry: InternalClipJob,
+    request: ClipIngestRequest,
+    capturedAtIso: string,
+  ): Promise<void> {
+    entry.record.status = 'processing';
+    const startedMs = Date.now();
+    const targetDate = entry.record.briefingDate;
+    const run = this.repo.createAgentRun({
+      userId,
+      runType: 'clip_ingest',
+      targetId: targetDate,
+      modelSummary: this.llmGateway.getModelSummary(),
+    });
+    const trace = this.createDbTraceRecorder(run.id);
+
+    try {
+      const settings = this.repo.getSettings(userId);
+      const externalSessionId = `clip-${targetDate}-${entry.contentHash.slice(0, 12)}`;
+      const provisionalSegId = crypto.randomUUID();
+
+      const extracted = await extractClipCard({
+        text: request.text.trim(),
+        url: request.url,
+        pageTitle: request.pageTitle,
+        hintTags: request.hintTags,
+        categoryHint: request.categoryHint,
+        briefingDate: targetDate,
+        sourceRef: {
+          segmentId: provisionalSegId,
+          source: 'web_clip',
+          externalSessionId,
+          capturedAt: capturedAtIso,
+          ...(request.url ? { url: request.url } : {}),
+          ...(request.pageTitle ? { pageTitle: request.pageTitle } : {}),
+        },
+        categories: settings.categories,
+        briefingStyle: settings.briefingStyle,
+        gateway: this.llmGateway,
+        trace,
+      });
+
+      // 成卡成功后写入一条已脱敏清空原文的 web_clip 审计分段，既可溯源又不会被晚间蒸馏重复消费
+      const ingestRes = this.repo.ingestSegments(userId, [
+        {
+          source: 'web_clip',
+          externalSessionId,
+          seq: 0,
+          contentHash: entry.contentHash,
+          projectName: request.pageTitle?.trim() || undefined,
+          capturedAt: capturedAtIso,
+          messages: [
+            {
+              role: 'user',
+              content: request.text.trim(),
+              timestamp: capturedAtIso,
+            },
+          ],
+          redactionMeta: { totalHits: 0, ruleCounts: {} },
+        },
+      ]);
+      const realSegmentId = ingestRes.segmentIds[0] ?? provisionalSegId;
+      if (ingestRes.segmentIds.length > 0) {
+        this.repo.markSegmentsDistilledAndPurgePayload(
+          userId,
+          ingestRes.segmentIds,
+          this.getNow().toISOString(),
+        );
+      }
+
+      const briefing = this.repo.createOrGetBriefing(
+        userId,
+        targetDate,
+        'empty',
+      );
+      const cardId = crypto.randomUUID();
+      const sourceRef = {
+        segmentId: realSegmentId,
+        source: 'web_clip' as const,
+        externalSessionId,
+        capturedAt: capturedAtIso,
+        ...(request.url ? { url: request.url } : {}),
+        ...(request.pageTitle ? { pageTitle: request.pageTitle } : {}),
+      };
+
+      this.repo.appendCardsToBriefing(
+        userId,
+        briefing.id,
+        [
+          {
+            id: cardId,
+            briefingId: briefing.id,
+            userId,
+            category: extracted.card.category,
+            title: extracted.card.title,
+            summary: extracted.card.summary,
+            contentMd: extracted.card.contentMd,
+            tags: extracted.card.tags,
+            sourceRefs: [sourceRef],
+            redactionWarnings: extracted.card.redactionWarnings,
+            reviewStatus: request.autoApprove ? 'approved' : 'pending',
+          },
+        ],
+        briefing.overview ?? '今日已通过浏览器划词收录结构化学习卡片。',
+      );
+
+      this.repo.finishAgentRun(run.id, {
+        status: 'succeeded',
+        totalInputTokens: extracted.usage.inputTokens,
+        totalOutputTokens: extracted.usage.outputTokens,
+        durationMs: Date.now() - startedMs,
+      });
+
+      entry.record.status = 'succeeded';
+      entry.record.cardId = cardId;
+      entry.record.cardTitle = extracted.card.title;
+      entry.record.category = extracted.card.category;
+      entry.record.finishedAt = this.getNow().toISOString();
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      this.repo.finishAgentRun(run.id, {
+        status: 'failed',
+        totalInputTokens: 0,
+        totalOutputTokens: 0,
+        durationMs: Date.now() - startedMs,
+        errorMessage: errMsg,
+      });
+      entry.record.status = 'failed';
+      entry.record.errorMessage = errMsg;
+      entry.record.finishedAt = this.getNow().toISOString();
+    }
   }
 
   /** 创建把步骤实时落库到 agent_run_steps 的追踪记录器 */

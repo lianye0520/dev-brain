@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "DevBrain 划词收录",
+  "version": "0.1.0",
+  "description": "划选八股问答、技术博客或飞书文档片段，一键静默送入 DevBrain 后台提炼成卡并自动归类沉淀进个人 Wiki。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "DevBrain 划词收录",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "permissions": ["contextMenus", "storage", "activeTab"],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "clip-selection": {
+      "suggested_key": {
+        "default": "Alt+Shift+D",
+        "mac": "Alt+Shift+D"
+      },
+      "description": "将当前划选内容（或剪贴板文本）存入 DevBrain"
+    }
+  }
+}

@@ -20,6 +20,7 @@ import {
   AppSettingsSchema,
   CardCategorySchema,
   CardRewriteRequestSchema,
+  ClipIngestRequestSchema,
   CollectorHeartbeatSchema,
   DateStringSchema,
   IngestSegmentsRequestSchema,
@@ -174,6 +175,42 @@ export function createApp(deps: AppDeps): Hono {
     });
 
     return c.json(result);
+  });
+
+  /**
+   * 浏览器划词快车道收录接口（Phase 6G，使用 WEB_ACCESS_TOKEN 鉴权）：
+   * 跳过聊天降噪（Triage），默认异步 202 返回任务 ID，在后台直接结构化为 1 张草稿卡片落入当日简报。
+   */
+  app.post('/api/ingest/clip', webAuth, async (c) => {
+    const body = await c.req.json();
+    const parsed = ClipIngestRequestSchema.parse(body);
+    const result = await orchestrator.submitWebClip(userId, parsed);
+    const statusCode =
+      parsed.wait || result.deduplicated || result.status === 'succeeded'
+        ? 200
+        : 202;
+    return c.json(result, statusCode);
+  });
+
+  /** 查询近期浏览器划词快车道任务状态（供插件 Popup 与 Web 端查看实时成卡进度） */
+  app.get('/api/ingest/clips', webAuth, (c) => {
+    const rawLimit = c.req.query('limit');
+    const parsedLimit = rawLimit ? Number(rawLimit) : 20;
+    const limit = Number.isFinite(parsedLimit)
+      ? Math.min(100, Math.max(1, Math.trunc(parsedLimit)))
+      : 20;
+    const jobs = orchestrator.listClipJobs(userId, limit);
+    return c.json({ jobs });
+  });
+
+  /** 查询单个浏览器划词快车道任务详情 */
+  app.get('/api/ingest/clips/:jobId', webAuth, (c) => {
+    const jobId = c.req.param('jobId');
+    const job = orchestrator.getClipJob(userId, jobId);
+    if (!job) {
+      return c.json({ error: `Clip job not found: ${jobId}` }, 404);
+    }
+    return c.json({ job });
   });
 
   /** 列出 Wiki 词条或按关键词检索（支持 ?category=career|knowledge 与 ?q=关键词） */

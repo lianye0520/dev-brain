@@ -79,6 +79,7 @@ export function RunsPage({ client, onNotify }: RunsPageProps) {
             [
               ['all', '全部'],
               ['distill', '蒸馏流水线'],
+              ['clip_ingest', '划词成卡'],
               ['wiki_compile', 'Wiki 编译'],
             ] as const
           ).map(([val, label]) => (
@@ -125,7 +126,11 @@ export function RunsPage({ client, onNotify }: RunsPageProps) {
                 >
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <span className="text-xs font-semibold text-zinc-900">
-                      {run.runType === 'distill' ? '简报蒸馏' : 'Wiki 编译入库'}
+                      {run.runType === 'distill'
+                        ? '简报蒸馏'
+                        : run.runType === 'clip_ingest'
+                          ? '浏览器划词成卡'
+                          : 'Wiki 编译入库'}
                     </span>
                     <span
                       className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full border ${
@@ -169,7 +174,9 @@ export function RunsPage({ client, onNotify }: RunsPageProps) {
                   <div className="text-sm font-semibold tracking-tight text-zinc-950">
                     {selectedRun.runType === 'distill'
                       ? '简报蒸馏流水线'
-                      : 'Wiki 编译循环'}
+                      : selectedRun.runType === 'clip_ingest'
+                        ? '浏览器划词快车道提炼'
+                        : 'Wiki 编译循环'}
                   </div>
                   <div className="text-xs text-zinc-400 font-mono mt-0.5 tabular-nums">
                     {selectedRun.id}

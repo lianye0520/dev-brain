@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DevBrain 划词收录</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <div class="brand">
+          <span class="brand-mark">D</span>
+          <div>
+            <div class="brand-title">DevBrain 划词收录</div>
+            <div id="conn-badge" class="conn-badge conn-pending">检测连接中…</div>
+          </div>
+        </div>
+        <button id="open-web-btn" class="ghost-btn" type="button" title="打开 DevBrain 今日简报">
+          打开简报
+        </button>
+      </header>
+
+      <nav class="tabs" role="tablist">
+        <button id="tab-recent" class="tab active" type="button" data-tab="recent">
+          近期收录
+        </button>
+        <button id="tab-settings" class="tab" type="button" data-tab="settings">
+          连接设置
+        </button>
+      </nav>
+
+      <main id="panel-recent" class="panel">
+        <section class="quick-box">
+          <div class="quick-box-head">
+            <span class="section-label">快捷收录（飞书 / PDF 兜底）</span>
+            <button id="paste-clip-btn" class="chip-btn" type="button">
+              读取剪贴板
+            </button>
+          </div>
+          <textarea
+            id="quick-text"
+            class="textarea"
+            rows="3"
+            placeholder="在飞书文档等画布页面 Cmd+C 复制后，点「读取剪贴板」或直接粘贴到这里一键提炼成卡…"
+          ></textarea>
+          <div class="quick-actions">
+            <span class="hint-text">快捷键：Alt+Shift+D</span>
+            <button id="quick-submit-btn" class="primary-btn" type="button">
+              立即收录成卡
+            </button>
+          </div>
+          <div id="quick-feedback" class="feedback hidden"></div>
+        </section>
+
+        <section class="recent-section">
+          <div class="section-head">
+            <span class="section-label">近期成卡记录</span>
+            <button id="refresh-btn" class="link-btn" type="button">刷新</button>
+          </div>
+          <div id="jobs-list" class="jobs-list">
+            <div class="empty-state">加载中…</div>
+          </div>
+        </section>
+      </main>
+
+      <main id="panel-settings" class="panel hidden">
+        <form id="settings-form" class="form">
+          <label class="field">
+            <span class="field-label">服务端 API 地址</span>
+            <input
+              id="input-server-url"
+              class="input"
+              type="url"
+              placeholder="http://127.0.0.1:3100"
+              required
+            />
+          </label>
+
+          <label class="field">
+            <span class="field-label">Web 简报访问地址</span>
+            <input
+              id="input-web-url"
+              class="input"
+              type="url"
+              placeholder="http://localhost:5173"
+              required
+            />
+          </label>
+
+          <label class="field">
+            <span class="field-label">访问口令（WEB_ACCESS_TOKEN，未开启可留空）</span>
+            <input
+              id="input-token"
+              class="input"
+              type="password"
+              placeholder="可选"
+              autocomplete="off"
+            />
+          </label>
+
+          <label class="toggle-row">
+            <div>
+              <div class="toggle-title">划词松手弹出悬浮胶囊</div>
+              <div class="toggle-desc">普通网页选中 ≥12 字后在选区旁显示一键收录按钮</div>
+            </div>
+            <input id="input-capsule" type="checkbox" checked />
+          </label>
+
+          <label class="toggle-row">
+            <div>
+              <div class="toggle-title">默认标记为「待编译入库」</div>
+              <div class="toggle-desc">开启后划词卡片直接进入已选状态，方便晚上集中一键编译</div>
+            </div>
+            <input id="input-auto-approve" type="checkbox" />
+          </label>
+
+          <div class="form-actions">
+            <button id="test-conn-btn" class="secondary-btn" type="button">
+              测试连接
+            </button>
+            <button id="save-settings-btn" class="primary-btn" type="submit">
+              保存设置
+            </button>
+          </div>
+          <div id="settings-feedback" class="feedback hidden"></div>
+        </form>
+      </main>
+    </div>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>
