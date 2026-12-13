@@ -10,7 +10,11 @@
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "launcher:install": "node scripts/install-macos-app.mjs",
+    "launcher:start": "bash scripts/devbrain-ctl.sh start",
+    "launcher:stop": "bash scripts/devbrain-ctl.sh stop",
+    "launcher:status": "bash scripts/devbrain-ctl.sh status"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
