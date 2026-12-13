@@ -114,11 +114,12 @@ function extractInternalLinks(contentMd: string): Set<string> {
 }
 
 /**
- * 确定性静态图谱预扫描（零 LLM 消耗）：
- * 识别疑似重复词条对、可补充双向互链的跨页关联对、零互链孤立页与近期履历页。
+ * 确定性静态图谱预扫描（零 LLM 消耗，上下文工程 Select 策略的典型落地）：
+ * - 在调大模型前先用纯代码扫描全部活跃词条的标签、标题词元与内部互链，找出最可疑的候选对；
+ * - 避免把全库几十上百篇正文直接灌进 Prompt（既烧 Token 又引发 Context Rot 注意力稀释）。
  */
 export function analyzeWikiGraph(pages: WikiPage[]): WikiGraphDigest {
-  // 排除已被软重定向归档的合并存根页
+  // 排除已被软重定向归档的合并存根页（merged-redirect），避免历史已合并旧页反复触发重复告警
   const activePages = pages.filter(
     (p) => !p.frontmatter.tags.some((t) => t.toLowerCase() === 'merged-redirect'),
   );
@@ -407,6 +408,8 @@ export class DreamingInspectorAgent {
       for (const tc of turn.toolCalls) {
         const toolStart = Date.now();
         try {
+          // 纵深防御（Defense-in-Depth）：除了在工具 Schema 层面不暴露写工具外，
+          // 运行时分发前再次校验 READ_ONLY_TOOL_NAMES，即使模型强行幻觉出 create_page/update_page 也会被物理拦截。
           if (!READ_ONLY_TOOL_NAMES.has(tc.toolName)) {
             throw new Error(
               `Dreaming inspector is strictly read-only; tool "${tc.toolName}" is forbidden`,
@@ -477,7 +480,8 @@ export class DreamingInspectorAgent {
     totalUsage.inputTokens += synthRes.usage.inputTokens;
     totalUsage.outputTokens += synthRes.usage.outputTokens;
 
-    // 确定性过滤：剔除引用了不存在路径的幻觉提案，防止下游执行出错
+    // 确定性反幻觉护栏：大模型偶尔会拼错或编造 Wiki 文件路径；
+    // 在落库提案前按磁盘真实路径集合 existingPathSet 逐条过滤，杜绝下游点击执行时才报“文件不存在”。
     const validatedProposals: DreamingProposalCandidate[] = [];
     for (const raw of synthRes.object.proposals) {
       const validPaths = Array.from(

@@ -188,6 +188,10 @@ export class WikiCompilerAgent {
       },
     ];
 
+    // 手写 ReAct / Tool-Use 主循环（核心学习点）：
+    // 1) messages 数组承载多轮完整对话轨迹：[user(待入库卡片)] -> [assistant(tool-call)] -> [tool(执行结果或校验报错)] -> ...
+    // 2) 每轮通过 gateway.generateToolTurn 仅执行 1 次推理（maxSteps=1），控制权完全掌握在代码手里；
+    // 3) 内置四道护栏：Token 预算熔断、空写入纠偏（Nudge）、工具报错回传自纠、最大步数熔断。
     for (let step = 0; step < effectiveMaxSteps; step += 1) {
       const turnStart = Date.now();
       const turn = await this.gateway.generateToolTurn({
@@ -218,14 +222,15 @@ export class WikiCompilerAgent {
         status: 'succeeded',
       });
 
+      // 护栏 1（成本熔断）：累计 Token 超出预算立即中止，触发上层 resetWorkspace() 回滚半成品
       if (combinedTokens > effectiveMaxTokens) {
         throw new WikiCompilerBudgetError(combinedTokens, effectiveMaxTokens);
       }
 
-      // 模型不再请求任何工具调用，说明它认为已经完成
+      // 终止条件：模型不再请求任何工具调用，说明它认为已经完成全部入库
       if (turn.toolCalls.length === 0) {
+        // 护栏 2（空写入纠偏 / Nudge）：防止模型只 read_index / search_wiki 聊了一圈就宣称“完成”却没写盘
         if (mutatedPaths.size === 0) {
-          // 如果模型还没写入任何文件就结束，允许给一次明确纠偏提示（若已纠偏过则直接报错）
           if (!nudgedForEmptyWrite && step + 1 < effectiveMaxSteps) {
             nudgedForEmptyWrite = true;
             if (turn.text) {
@@ -251,7 +256,7 @@ export class WikiCompilerAgent {
         };
       }
 
-      // 将本轮模型产出的文本与 tool-call 消息追加进对话历史
+      // 将本轮模型产出的文本与 tool-call 消息追加进对话历史，供下一轮与 tool-result 配对
       const assistantParts: Array<
         | { type: 'text'; text: string }
         | {
@@ -274,7 +279,8 @@ export class WikiCompilerAgent {
       }
       messages.push({ role: 'assistant', content: assistantParts });
 
-      // 逐个执行工具并将结果（含校验失败报错）打包回传给模型，支持模型下一轮自纠
+      // 护栏 3（报错回传自纠）：逐个执行工具；若发生 Zod 校验错误/路径非法/页面已存在等业务报错，
+      // 并不直接 crash 整轮编译，而是把 { ok: false, error } 包装成 tool-result 回喂模型，让它在下一轮自行修正参数。
       const toolResults: ToolResultPart[] = [];
       for (const tc of turn.toolCalls) {
         const toolStart = Date.now();

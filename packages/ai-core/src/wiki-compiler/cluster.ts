@@ -35,7 +35,11 @@ export interface DynamicCompilerBudget {
   maxTotalTokens: number;
 }
 
-/** 过于宽泛、不适合作为主题聚合连接键的通用标签 */
+/**
+ * 过于宽泛、不适合作为主题聚合连接键的通用标签。
+ * 设计意图：如果不过滤「八股」「面试」「note」这类泛化词，并查集会把 Redis 八股和 MySQL 八股误连成同一个超大簇，
+ * 导致上下文隔离（Isolate）失效。
+ */
 const GENERIC_TAGS = new Set([
   'note',
   'notes',
@@ -162,7 +166,8 @@ export function clusterCardsForCompilation(
       continue;
     }
 
-    // 2. 构建并查集（Union-Find）：共享任一具体主题标签，或共享标题核心技术词即连边
+    // 2. 构建并查集（Union-Find）：同大目录内，只要两张卡共享任一具体主题标签或标题技术词（如 redis/mvcc），就归入同一主题簇。
+    //    相比简单按「首个标签」分组，连通分量能把「[redis, cache] + [cache, bloom-filter]」自然聚到一起。
     const n = catCards.length;
     const parent = Array.from({ length: n }, (_, i) => i);
     const find = (x: number): number => {

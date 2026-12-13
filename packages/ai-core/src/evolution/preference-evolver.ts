@@ -146,7 +146,7 @@ export async function runPreferenceEvolutionAnalysis(params: {
   const startedAt = Date.now();
   const stats = summarizeReviewFeedback(cards);
 
-  // 样本护栏：至少需要 2 条被丢弃的审阅记录，避免凭单次偶然丢弃过度拟合
+  // 防过拟合护栏：至少需要 2 条被丢弃的审阅记录，避免凭单次偶然丢弃归纳出宽泛排除规则导致误杀
   if (stats.discardedCount < 2) {
     await trace.recordStep({
       stepName: 'preference_evolution.skip_insufficient_samples',
@@ -238,7 +238,9 @@ export async function runPreferenceEvolutionAnalysis(params: {
         continue;
       }
 
-      // 强证据校验：过滤掉不存在的 cardId，要求至少有 1 张真实历史卡片支撑
+      // 强证据锚定护栏（Evidence Grounding）：
+      // 1) 用真实卡片映射表 cardById 过滤掉大模型可能编造的 cardId；
+      // 2) 若过滤后剩余 0 张真实证据卡片，直接丢弃该候选规则，确保每一条自进化规则都可溯源。
       const evidence: LearnedRuleEvidence[] = [];
       const seenCardIds = new Set<string>();
       for (const cid of raw.evidenceCardIds) {

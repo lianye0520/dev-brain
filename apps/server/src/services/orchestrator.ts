@@ -400,7 +400,10 @@ export class AgentOrchestrator {
           briefingDate: existingBriefing.briefingDate,
         }));
 
-        // 按目录与共享标签将本批已批准卡片划分为主题簇，分别编译并动态放宽步数/Token 预算
+        // 分簇编译设计要点（上下文隔离 Isolate + 动态预算）：
+        // 1) 当用户晚上一次性批准 10+ 张多主题卡片时，先按目录与共享标签聚成多个主题簇，防止不同主题混在一个上下文互相稀释注意力；
+        // 2) 簇间显式刷新 index.md，使后续簇的 read_index 立刻感知前面簇刚创建的专题文档；
+        // 3) 所有簇共享同一次 Git 工作区事务，全部成功后统一生成 1 条原子 Git Commit；任一簇失败则整批 resetWorkspace() 回滚。
         const clusters = clusterCardsForCompilation(compileInputs);
         const existingCommits = this.repo.listWikiCommits(userId);
 

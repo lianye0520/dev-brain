@@ -1678,6 +1678,7 @@ export class ServerRepository {
 
   // ==================== Phase 8: Dreaming 反刍提案仓储 ====================
 
+  /** 批量持久化一次只读反刍巡检产出的待确认提案（全部以 pending 初始状态入库） */
   createDreamingProposals(
     userId: string,
     runId: string,
@@ -1722,6 +1723,7 @@ export class ServerRepository {
     });
   }
 
+  /** 按时间倒序列出反刍提案，可选按 pending / applied / dismissed 状态筛选 */
   listDreamingProposals(
     userId: string,
     options: { status?: DreamingProposalStatus; limit?: number } = {},
@@ -1740,6 +1742,7 @@ export class ServerRepository {
     return rows.map((r) => this.mapDreamingProposalRow(r));
   }
 
+  /** 按 ID 集合查询待执行提案（供 applyDreamingProposals 批量读取） */
   getDreamingProposalsByIds(userId: string, ids: string[]): DreamingProposal[] {
     if (ids.length === 0) return [];
     const rows = this.db
@@ -1755,6 +1758,7 @@ export class ServerRepository {
     return rows.map((r) => this.mapDreamingProposalRow(r));
   }
 
+  /** 提案执行成功后回写 applied 状态，并关联生成的 Git Commit Hash 或履历草稿卡 ID */
   markDreamingProposalApplied(
     userId: string,
     proposalId: string,
@@ -1787,6 +1791,7 @@ export class ServerRepository {
     return this.mapDreamingProposalRow(updated);
   }
 
+  /** 忽略单条待确认提案（已执行的提案不可忽略，需通过 Git 回滚处理） */
   dismissDreamingProposal(
     userId: string,
     proposalId: string,
@@ -1819,6 +1824,7 @@ export class ServerRepository {
 
   // ==================== Phase 9: 偏好自进化与版本账本仓储 ====================
 
+  /** 列出用户的 AI 自进化规则（enabledOnly=true 供蒸馏流水线实时加载生效规则） */
   listLearnedPreferenceRules(
     userId: string,
     options: { enabledOnly?: boolean } = {},
@@ -1910,6 +1916,7 @@ export class ServerRepository {
     });
   }
 
+  /** 单条启停自进化规则，并在同一 SQLite 事务内追加新的学习账本版本快照 */
   toggleLearnedPreferenceRule(
     userId: string,
     ruleId: string,
@@ -1952,6 +1959,7 @@ export class ServerRepository {
     });
   }
 
+  /** 删除单条自进化规则并追加版本快照（因快照保留完整历史规则集合，仍可一键回滚恢复） */
   deleteLearnedPreferenceRule(
     userId: string,
     ruleId: string,
@@ -1995,6 +2003,7 @@ export class ServerRepository {
     });
   }
 
+  /** 按版本号倒序列出学习账本历史快照（供前端展示时间线与回滚入口） */
   listPreferenceLedgerSnapshots(
     userId: string,
     limit = 30,
