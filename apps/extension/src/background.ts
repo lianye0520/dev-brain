@@ -214,7 +214,37 @@ async function requestSelectionFromTab(
   }
 }
 
-// 右键菜单触发（普通网页直接取 info.selectionText，飞书 Canvas 兜底询问 content script）
+/** 优先在当前标签页弹出带预览的二次确认浮窗；若页面无法注入 content script 再回退直发 */
+async function promptConfirmOrSubmit(
+  payload: ClipPayload,
+  tabId?: number,
+): Promise<void> {
+  const cleaned = (payload.text ?? '').trim();
+  if (!cleaned) {
+    await submitClipToServer(payload, tabId);
+    return;
+  }
+  if (tabId !== undefined) {
+    try {
+      const resp = await chrome.tabs.sendMessage<{ ok?: boolean }>(tabId, {
+        type: 'OPEN_CONFIRM_CLIP',
+        payload: {
+          text: cleaned,
+          url: payload.url,
+          pageTitle: payload.pageTitle,
+        },
+      });
+      if (resp?.ok) {
+        return;
+      }
+    } catch {
+      // 特殊页面（如内置 PDF 预览器）无 content script 时安全降级直发
+    }
+  }
+  await submitClipToServer(payload, tabId);
+}
+
+// 右键菜单触发（普通网页直接取 info.selectionText，飞书 Canvas 兜底询问 content script，均先弹二次确认预览）
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId !== CONTEXT_MENU_ID) return;
   const tabId = tab?.id;
@@ -222,7 +252,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 
   void (async () => {
     if (directText) {
-      await submitClipToServer(
+      await promptConfirmOrSubmit(
         {
           text: directText,
           url: info.pageUrl || tab?.url,
@@ -239,12 +269,12 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
         info.pageUrl || tab?.url,
         tab?.title,
       );
-      await submitClipToServer(payload, tabId);
+      await promptConfirmOrSubmit(payload, tabId);
     }
   })();
 });
 
-// 快捷键触发（默认 Alt+Shift+D）
+// 快捷键触发（默认 Alt+Shift+D，先弹出预览确认防手滑）
 chrome.commands.onCommand.addListener((command) => {
   if (command !== 'clip-selection') return;
   void (async () => {
@@ -256,7 +286,7 @@ chrome.commands.onCommand.addListener((command) => {
       activeTab.url,
       activeTab.title,
     );
-    await submitClipToServer(payload, activeTab.id);
+    await promptConfirmOrSubmit(payload, activeTab.id);
   })();
 });
 
