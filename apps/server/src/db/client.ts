@@ -138,6 +138,59 @@ CREATE TABLE IF NOT EXISTS app_settings (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (user_id, key)
 );
+
+CREATE TABLE IF NOT EXISTS dreaming_proposals (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL DEFAULT 'local',
+  run_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  title TEXT NOT NULL,
+  rationale TEXT NOT NULL,
+  target_paths_json TEXT NOT NULL,
+  primary_path TEXT,
+  suggested_action TEXT NOT NULL,
+  draft_card_json TEXT,
+  applied_commit_hash TEXT,
+  created_card_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_dreaming_proposals_user_status
+  ON dreaming_proposals (user_id, status, created_at);
+
+CREATE TABLE IF NOT EXISTS learned_preference_rules (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL DEFAULT 'local',
+  evolution_run_id TEXT,
+  origin TEXT NOT NULL DEFAULT 'auto_learned',
+  kind TEXT NOT NULL,
+  value TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  confidence TEXT NOT NULL DEFAULT 'medium',
+  rationale TEXT NOT NULL,
+  evidence_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_learned_pref_rules_user
+  ON learned_preference_rules (user_id, enabled);
+
+CREATE TABLE IF NOT EXISTS preference_ledger_snapshots (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL DEFAULT 'local',
+  version INTEGER NOT NULL,
+  action TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  rules_snapshot_json TEXT NOT NULL,
+  rolled_back_from_version INTEGER,
+  created_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_pref_ledger_user_version
+  ON preference_ledger_snapshots (user_id, version);
 `;
 
 /**

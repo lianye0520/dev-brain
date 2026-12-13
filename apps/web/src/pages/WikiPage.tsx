@@ -25,6 +25,7 @@ import type {
   WikiSearchHit,
 } from '@devbrain/shared';
 import type { ToastNotice } from '../components/AppShell.js';
+import { DreamingPanel } from '../components/DreamingPanel.js';
 import { MarkdownView } from '../components/MarkdownView.js';
 import { ApiError, type DevBrainApiClient } from '../lib/api-client.js';
 import { getCategoryMeta } from '../lib/categories.js';
@@ -35,7 +36,7 @@ interface WikiPageProps {
   onNotify: (notice: ToastNotice) => void;
 }
 
-type WikiSubTab = 'pages' | 'commits';
+type WikiSubTab = 'pages' | 'commits' | 'dreaming';
 type CategoryFilter = 'all' | CardCategory;
 
 type ReaderViewState =
@@ -235,6 +236,17 @@ export function WikiPage({ client, categories, onNotify }: WikiPageProps) {
             }`}
           >
             提交历史与回滚
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('dreaming')}
+            className={`px-3 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
+              subTab === 'dreaming'
+                ? 'bg-white text-zinc-950 shadow-xs ring-1 ring-zinc-950/6'
+                : 'text-zinc-600 hover:text-zinc-950'
+            }`}
+          >
+            反刍整理
           </button>
         </div>
       </div>
@@ -465,6 +477,14 @@ export function WikiPage({ client, categories, onNotify }: WikiPageProps) {
             )}
           </div>
         </div>
+      ) : subTab === 'dreaming' ? (
+        <DreamingPanel
+          client={client}
+          onNotify={onNotify}
+          onProposalsApplied={() => {
+            void Promise.all([fetchPages(category, query), fetchCommits()]);
+          }}
+        />
       ) : (
         /* 提交历史与一键回滚列表 */
         <div className="space-y-4">

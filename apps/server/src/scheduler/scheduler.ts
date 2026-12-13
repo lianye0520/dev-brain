@@ -19,10 +19,13 @@ export interface SchedulerStatus {
   running: boolean;
   distillCron: string;
   reminderCron: string;
+  dreamingEnabled: boolean;
+  dreamingCron: string;
   timezone: string;
   lastDistillRunAt: string | null;
   lastReminderCheckAt: string | null;
   lastReminderSentAt: string | null;
+  lastDreamingRunAt: string | null;
 }
 
 /** 单次自动蒸馏触发结果 */
@@ -63,7 +66,10 @@ export interface DevBrainSchedulerDeps {
  * 校验 Cron 表达式与 IANA 时区是否合法。
  * 护栏：在 PUT /api/settings 保存配置前调用，避免错误表达式写库后导致调度器崩溃。
  */
-export function validateScheduleConfig(schedule: ScheduleConfig): void {
+export function validateScheduleConfig(
+  schedule: Pick<ScheduleConfig, 'distillCron' | 'reminderCron' | 'timezone'> &
+    Partial<Pick<ScheduleConfig, 'dreamingEnabled' | 'dreamingCron'>>,
+): void {
   if (!cron.validate(schedule.distillCron)) {
     throw new BadRequestError(
       `Invalid distillCron expression: "${schedule.distillCron}"`,
@@ -72,6 +78,11 @@ export function validateScheduleConfig(schedule: ScheduleConfig): void {
   if (!cron.validate(schedule.reminderCron)) {
     throw new BadRequestError(
       `Invalid reminderCron expression: "${schedule.reminderCron}"`,
+    );
+  }
+  if (schedule.dreamingCron && !cron.validate(schedule.dreamingCron)) {
+    throw new BadRequestError(
+      `Invalid dreamingCron expression: "${schedule.dreamingCron}"`,
     );
   }
   try {
@@ -185,9 +196,11 @@ export class DevBrainScheduler {
   private currentSchedule: ScheduleConfig;
   private distillTask: ScheduledTask | null = null;
   private reminderTask: ScheduledTask | null = null;
+  private dreamingTask: ScheduledTask | null = null;
   private lastDistillRunAt: string | null = null;
   private lastReminderCheckAt: string | null = null;
   private lastReminderSentAt: string | null = null;
+  private lastDreamingRunAt: string | null = null;
   private readonly getNow: () => Date;
   private readonly log: (level: 'info' | 'warn' | 'error', msg: string) => void;
 
@@ -248,11 +261,38 @@ export class DevBrainScheduler {
       running: this.running,
       distillCron: this.currentSchedule.distillCron,
       reminderCron: this.currentSchedule.reminderCron,
+      dreamingEnabled: this.currentSchedule.dreamingEnabled ?? false,
+      dreamingCron: this.currentSchedule.dreamingCron ?? '0 21 * * 0',
       timezone: this.currentSchedule.timezone,
       lastDistillRunAt: this.lastDistillRunAt,
       lastReminderCheckAt: this.lastReminderCheckAt,
       lastReminderSentAt: this.lastReminderSentAt,
+      lastDreamingRunAt: this.lastDreamingRunAt,
     };
+  }
+
+  /** 触发一次周期性 Wiki 反刍整理巡检（仅产出提案，不修改 Wiki 正文） */
+  async triggerDreamingNow(): Promise<{
+    status: 'ok' | 'skipped_busy' | 'error';
+    proposalCount?: number;
+    error?: string;
+  }> {
+    this.lastDreamingRunAt = this.getNow().toISOString();
+    try {
+      const result = await this.deps.orchestrator.runDreaming(this.deps.userId);
+      this.log(
+        'info',
+        `[devbrain-scheduler] dreaming complete: proposals=${result.proposals.length}`,
+      );
+      return { status: 'ok', proposalCount: result.proposals.length };
+    } catch (error) {
+      if (error instanceof ConflictError) {
+        return { status: 'skipped_busy' };
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      this.log('error', `[devbrain-scheduler] dreaming failed: ${message}`);
+      return { status: 'error', error: message };
+    }
   }
 
   /**
@@ -424,6 +464,16 @@ export class DevBrainScheduler {
       },
       tzOption,
     );
+
+    if (this.currentSchedule.dreamingEnabled && this.currentSchedule.dreamingCron) {
+      this.dreamingTask = cron.schedule(
+        this.currentSchedule.dreamingCron,
+        () => {
+          void this.triggerDreamingNow();
+        },
+        tzOption,
+      );
+    }
   }
 
   private stopTasks(): void {
@@ -434,6 +484,10 @@ export class DevBrainScheduler {
     if (this.reminderTask) {
       this.reminderTask.stop();
       this.reminderTask = null;
+    }
+    if (this.dreamingTask) {
+      this.dreamingTask.stop();
+      this.dreamingTask = null;
     }
   }
 }

@@ -36,11 +36,13 @@ export const GitRemoteConfigSchema = z.object({
 });
 export type GitRemoteConfig = z.infer<typeof GitRemoteConfigSchema>;
 
-/** 定时调度配置：默认每天 18:30 自动蒸馏简报，22:00 检查未审阅并推送兜底提醒 */
+/** 定时调度配置：默认每天 18:30 自动蒸馏简报，22:00 检查未审阅并推送兜底提醒，可选每周日 21:00 反刍整理 */
 export const ScheduleConfigSchema = z.object({
   distillCron: z.string().min(1).default('30 18 * * *'),
   reminderCron: z.string().min(1).default('0 22 * * *'),
   timezone: z.string().min(1).default('Asia/Shanghai'),
+  dreamingEnabled: z.boolean().default(false),
+  dreamingCron: z.string().min(1).default('0 21 * * 0'),
 });
 export type ScheduleConfig = z.infer<typeof ScheduleConfigSchema>;
 

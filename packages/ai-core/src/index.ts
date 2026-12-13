@@ -14,3 +14,5 @@ export * from './distill/card-tuner.js';
 export * from './wiki-compiler/tools.js';
 export * from './wiki-compiler/cluster.js';
 export * from './wiki-compiler/compiler-agent.js';
+export * from './dreaming/dreaming-agent.js';
+export * from './evolution/preference-evolver.js';

@@ -352,6 +352,8 @@ describe('DevBrainScheduler & Settings API', () => {
         distillCron: '30 18 * * *',
         reminderCron: '0 22 * * *',
         timezone: 'Asia/Shanghai',
+        dreamingEnabled: false,
+        dreamingCron: '0 21 * * 0',
       },
       notifier: {
         type: 'generic_webhook',

@@ -17,6 +17,7 @@ import {
   PlugsConnected,
   Plus,
   Prohibit,
+  Sparkle,
   Trash,
   X,
 } from '@phosphor-icons/react';
@@ -31,6 +32,7 @@ import type {
 import { AgentProbePanel } from '../components/AgentProbePanel.js';
 import type { ToastNotice } from '../components/AppShell.js';
 import { CategoryModal } from '../components/CategoryModal.js';
+import { PreferenceEvolutionPanel } from '../components/PreferenceEvolutionPanel.js';
 import {
   ApiError,
   type DevBrainApiClient,
@@ -51,7 +53,12 @@ interface SettingsPageProps {
   onNotify: (notice: ToastNotice) => void;
 }
 
-type SettingsSubTab = 'connections' | 'knowledge' | 'automation' | 'backup';
+type SettingsSubTab =
+  | 'connections'
+  | 'knowledge'
+  | 'evolution'
+  | 'automation'
+  | 'backup';
 
 const SUB_TABS: Array<{
   id: SettingsSubTab;
@@ -60,6 +67,7 @@ const SUB_TABS: Array<{
 }> = [
   { id: 'connections', label: '连接与采集', icon: PlugsConnected },
   { id: 'knowledge', label: '知识与偏好', icon: BookBookmark },
+  { id: 'evolution', label: '偏好自进化', icon: Sparkle },
   { id: 'automation', label: '定时与推送', icon: BellRinging },
   { id: 'backup', label: '备份同步', icon: GitBranch },
 ];
@@ -826,7 +834,12 @@ export function SettingsPage({
         </div>
       )}
 
-      {/* 子标签 3：定时与推送 */}
+      {/* 子标签 3：偏好自进化账本与回滚 */}
+      {activeSubTab === 'evolution' && (
+        <PreferenceEvolutionPanel client={client} onNotify={onNotify} />
+      )}
+
+      {/* 子标签 4：定时与推送 */}
       {activeSubTab === 'automation' && settings && (
         <form
           onSubmit={(e) => void handleSaveSettings(e, '定时与推送配置已保存并生效。')}
@@ -915,6 +928,41 @@ export function SettingsPage({
                   className={`${INPUT_CLASS} font-mono`}
                 />
               </div>
+            </div>
+
+            <div className="rounded-lg border border-zinc-200/80 bg-zinc-50/60 p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-zinc-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.schedule.dreamingEnabled)}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      schedule: {
+                        ...settings.schedule,
+                        dreamingEnabled: e.target.checked,
+                      },
+                    })
+                  }
+                  className="rounded border-zinc-300 text-emerald-700 focus:ring-emerald-700"
+                />
+                <span>开启每周定时 Wiki 反刍整理（仅产出提案，不自动改文件）</span>
+              </label>
+              <input
+                type="text"
+                value={settings.schedule.dreamingCron ?? '0 21 * * 0'}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    schedule: {
+                      ...settings.schedule,
+                      dreamingCron: e.target.value,
+                    },
+                  })
+                }
+                aria-label="反刍整理 Cron"
+                className="w-full sm:w-44 rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 text-xs font-mono text-zinc-900 focus:border-emerald-700 focus:outline-none"
+              />
             </div>
           </div>
 

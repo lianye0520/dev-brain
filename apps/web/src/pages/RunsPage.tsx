@@ -74,13 +74,15 @@ export function RunsPage({ client, onNotify }: RunsPageProps) {
           运行追踪
         </h1>
 
-        <div className="inline-flex items-center gap-1 bg-zinc-100/85 rounded-lg p-1 self-start">
+        <div className="inline-flex flex-wrap items-center gap-1 bg-zinc-100/85 rounded-lg p-1 self-start">
           {(
             [
               ['all', '全部'],
               ['distill', '蒸馏流水线'],
               ['clip_ingest', '划词成卡'],
               ['wiki_compile', 'Wiki 编译'],
+              ['dreaming', 'Wiki 反刍'],
+              ['preference_evolution', '偏好自进化'],
             ] as const
           ).map(([val, label]) => (
             <button
@@ -126,11 +128,7 @@ export function RunsPage({ client, onNotify }: RunsPageProps) {
                 >
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <span className="text-xs font-semibold text-zinc-900">
-                      {run.runType === 'distill'
-                        ? '简报蒸馏'
-                        : run.runType === 'clip_ingest'
-                          ? '浏览器划词成卡'
-                          : 'Wiki 编译入库'}
+                      {formatRunTypeLabel(run.runType)}
                     </span>
                     <span
                       className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full border ${
@@ -172,11 +170,7 @@ export function RunsPage({ client, onNotify }: RunsPageProps) {
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5 border-b border-zinc-100">
                 <div>
                   <div className="text-sm font-semibold tracking-tight text-zinc-950">
-                    {selectedRun.runType === 'distill'
-                      ? '简报蒸馏流水线'
-                      : selectedRun.runType === 'clip_ingest'
-                        ? '浏览器划词快车道提炼'
-                        : 'Wiki 编译循环'}
+                    {formatRunTypeLabel(selectedRun.runType)}
                   </div>
                   <div className="text-xs text-zinc-400 font-mono mt-0.5 tabular-nums">
                     {selectedRun.id}
@@ -213,6 +207,12 @@ export function RunsPage({ client, onNotify }: RunsPageProps) {
                             #{step.stepIndex + 1}
                           </span>
                           <span>{step.stepName}</span>
+                          {step.stepName ===
+                            'distill.triage.auto_intercepted' && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200/80 text-[11px] font-medium">
+                              自进化规则拦截
+                            </span>
+                          )}
                           {step.toolName && (
                             <span className="font-mono px-1.5 py-0.5 rounded-md bg-zinc-100 text-zinc-700">
                               {step.toolName}
@@ -249,4 +249,19 @@ export function RunsPage({ client, onNotify }: RunsPageProps) {
       </div>
     </div>
   );
+}
+
+function formatRunTypeLabel(runType: AgentRunType): string {
+  switch (runType) {
+    case 'distill':
+      return '简报蒸馏';
+    case 'clip_ingest':
+      return '浏览器划词成卡';
+    case 'wiki_compile':
+      return 'Wiki 编译入库';
+    case 'dreaming':
+      return 'Wiki 反刍巡检';
+    case 'preference_evolution':
+      return '偏好自进化分析';
+  }
 }

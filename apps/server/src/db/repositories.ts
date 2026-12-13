@@ -40,8 +40,20 @@ import {
   type CollectorStatus,
   type DailyBriefing,
   type DraftCard,
+  type DreamingMilestoneDraft,
+  type DreamingProposal,
+  type DreamingProposalKind,
+  type DreamingProposalStatus,
+  type EvolutionCandidateRule,
   type IngestSegmentsResponse,
+  type InterceptedTriageLog,
+  type LearnedPreferenceRule,
+  type LearnedRuleConfidence,
+  type LearnedRuleEvidence,
+  type LearnedRuleKind,
+  type LedgerAction,
   type NormalizedSessionSegment,
+  type PreferenceLedgerSnapshot,
   type RedactionMeta,
   type SessionMessage,
   type SessionSource,
@@ -58,6 +70,9 @@ import {
   appSettings,
   dailyBriefings,
   draftCards,
+  dreamingProposals,
+  learnedPreferenceRules,
+  preferenceLedgerSnapshots,
   rawSessionSegments,
   sessionContexts,
   wikiCommits,
@@ -1646,6 +1661,555 @@ export class ServerRepository {
       reviewStatus: row.reviewStatus as CardReviewStatus,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
+    };
+  }
+
+  /** 列出近期全部草稿卡片（供 Phase 8 履历提炼与 Phase 9 审阅反馈挖掘使用） */
+  listRecentDraftCards(userId: string, limit = 200): DraftCard[] {
+    const rows = this.db
+      .select()
+      .from(draftCards)
+      .where(eq(draftCards.userId, userId))
+      .orderBy(desc(draftCards.createdAt))
+      .limit(limit)
+      .all();
+    return rows.map((r) => this.mapDraftCardRow(r));
+  }
+
+  // ==================== Phase 8: Dreaming 反刍提案仓储 ====================
+
+  createDreamingProposals(
+    userId: string,
+    runId: string,
+    proposals: Array<{
+      kind: DreamingProposalKind;
+      title: string;
+      rationale: string;
+      targetPaths: string[];
+      primaryPath: string | null;
+      suggestedAction: string;
+      draftCardPayload: DreamingMilestoneDraft | null;
+    }>,
+  ): DreamingProposal[] {
+    if (proposals.length === 0) return [];
+    const now = new Date().toISOString();
+    return this.db.transaction((tx) => {
+      const created: DreamingProposal[] = [];
+      for (const item of proposals) {
+        const row = {
+          id: crypto.randomUUID(),
+          userId,
+          runId,
+          kind: item.kind,
+          status: 'pending' as const,
+          title: item.title,
+          rationale: item.rationale,
+          targetPathsJson: JSON.stringify(item.targetPaths),
+          primaryPath: item.primaryPath,
+          suggestedAction: item.suggestedAction,
+          draftCardJson: item.draftCardPayload
+            ? JSON.stringify(item.draftCardPayload)
+            : null,
+          appliedCommitHash: null,
+          createdCardId: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        tx.insert(dreamingProposals).values(row).run();
+        created.push(this.mapDreamingProposalRow(row));
+      }
+      return created;
+    });
+  }
+
+  listDreamingProposals(
+    userId: string,
+    options: { status?: DreamingProposalStatus; limit?: number } = {},
+  ): DreamingProposal[] {
+    const conditions = [eq(dreamingProposals.userId, userId)];
+    if (options.status) {
+      conditions.push(eq(dreamingProposals.status, options.status));
+    }
+    const rows = this.db
+      .select()
+      .from(dreamingProposals)
+      .where(and(...conditions))
+      .orderBy(desc(dreamingProposals.createdAt))
+      .limit(options.limit ?? 50)
+      .all();
+    return rows.map((r) => this.mapDreamingProposalRow(r));
+  }
+
+  getDreamingProposalsByIds(userId: string, ids: string[]): DreamingProposal[] {
+    if (ids.length === 0) return [];
+    const rows = this.db
+      .select()
+      .from(dreamingProposals)
+      .where(
+        and(
+          eq(dreamingProposals.userId, userId),
+          inArray(dreamingProposals.id, ids),
+        ),
+      )
+      .all();
+    return rows.map((r) => this.mapDreamingProposalRow(r));
+  }
+
+  markDreamingProposalApplied(
+    userId: string,
+    proposalId: string,
+    patch: { appliedCommitHash?: string | null; createdCardId?: string | null },
+  ): DreamingProposal {
+    const now = new Date().toISOString();
+    const updated = this.db
+      .update(dreamingProposals)
+      .set({
+        status: 'applied',
+        ...(patch.appliedCommitHash !== undefined
+          ? { appliedCommitHash: patch.appliedCommitHash }
+          : {}),
+        ...(patch.createdCardId !== undefined
+          ? { createdCardId: patch.createdCardId }
+          : {}),
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(dreamingProposals.userId, userId),
+          eq(dreamingProposals.id, proposalId),
+        ),
+      )
+      .returning()
+      .get();
+    if (!updated) {
+      throw new NotFoundError(`Dreaming proposal not found: ${proposalId}`);
+    }
+    return this.mapDreamingProposalRow(updated);
+  }
+
+  dismissDreamingProposal(
+    userId: string,
+    proposalId: string,
+  ): DreamingProposal {
+    const now = new Date().toISOString();
+    const existing = this.db
+      .select()
+      .from(dreamingProposals)
+      .where(
+        and(
+          eq(dreamingProposals.userId, userId),
+          eq(dreamingProposals.id, proposalId),
+        ),
+      )
+      .get();
+    if (!existing) {
+      throw new NotFoundError(`Dreaming proposal not found: ${proposalId}`);
+    }
+    if (existing.status === 'applied') {
+      throw new ConflictError('Cannot dismiss a proposal that was already applied');
+    }
+    const updated = this.db
+      .update(dreamingProposals)
+      .set({ status: 'dismissed', updatedAt: now })
+      .where(eq(dreamingProposals.id, proposalId))
+      .returning()
+      .get()!;
+    return this.mapDreamingProposalRow(updated);
+  }
+
+  // ==================== Phase 9: 偏好自进化与版本账本仓储 ====================
+
+  listLearnedPreferenceRules(
+    userId: string,
+    options: { enabledOnly?: boolean } = {},
+  ): LearnedPreferenceRule[] {
+    const conditions = [eq(learnedPreferenceRules.userId, userId)];
+    if (options.enabledOnly) {
+      conditions.push(eq(learnedPreferenceRules.enabled, 1));
+    }
+    const rows = this.db
+      .select()
+      .from(learnedPreferenceRules)
+      .where(and(...conditions))
+      .orderBy(desc(learnedPreferenceRules.createdAt))
+      .all();
+    return rows.map((r) => this.mapLearnedRuleRow(r));
+  }
+
+  /**
+   * 原子采纳一组候选自进化规则，自动去重并在学习账本中追加一条不可变版本快照。
+   */
+  adoptLearnedPreferenceRules(
+    userId: string,
+    evolutionRunId: string | null,
+    candidates: EvolutionCandidateRule[],
+  ): {
+    addedRules: LearnedPreferenceRule[];
+    allRules: LearnedPreferenceRule[];
+    snapshot: PreferenceLedgerSnapshot;
+  } {
+    return this.db.transaction((tx) => {
+      const now = new Date().toISOString();
+      const existingRows = tx
+        .select()
+        .from(learnedPreferenceRules)
+        .where(eq(learnedPreferenceRules.userId, userId))
+        .all();
+      const existingKeys = new Set(
+        existingRows.map(
+          (r) => `${r.kind}::${r.value.trim().toLowerCase()}`,
+        ),
+      );
+
+      const addedRules: LearnedPreferenceRule[] = [];
+      for (const cand of candidates) {
+        const normKey = `${cand.kind}::${cand.value.trim().toLowerCase()}`;
+        if (existingKeys.has(normKey)) continue;
+        existingKeys.add(normKey);
+
+        const row = {
+          id: crypto.randomUUID(),
+          userId,
+          evolutionRunId,
+          origin: 'auto_learned',
+          kind: cand.kind,
+          value: cand.value.trim(),
+          enabled: 1,
+          confidence: cand.confidence,
+          rationale: cand.rationale.trim(),
+          evidenceJson: JSON.stringify(cand.evidence),
+          createdAt: now,
+          updatedAt: now,
+        };
+        tx.insert(learnedPreferenceRules).values(row).run();
+        addedRules.push(this.mapLearnedRuleRow(row));
+      }
+
+      const allRules = tx
+        .select()
+        .from(learnedPreferenceRules)
+        .where(eq(learnedPreferenceRules.userId, userId))
+        .orderBy(desc(learnedPreferenceRules.createdAt))
+        .all()
+        .map((r) => this.mapLearnedRuleRow(r));
+
+      const summary =
+        addedRules.length > 0
+          ? `采纳 ${addedRules.length} 条自进化规则：${addedRules.map((r) => r.value).join(' / ')}`
+          : '所选规则已存在，保持账本同步';
+
+      const snapshot = this.appendLedgerSnapshotInTx(tx, {
+        userId,
+        action: 'adopt_rules',
+        summary,
+        rules: allRules,
+        rolledBackFromVersion: null,
+      });
+
+      return { addedRules, allRules, snapshot };
+    });
+  }
+
+  toggleLearnedPreferenceRule(
+    userId: string,
+    ruleId: string,
+    enabled: boolean,
+  ): { rule: LearnedPreferenceRule; snapshot: PreferenceLedgerSnapshot } {
+    return this.db.transaction((tx) => {
+      const now = new Date().toISOString();
+      const updated = tx
+        .update(learnedPreferenceRules)
+        .set({ enabled: enabled ? 1 : 0, updatedAt: now })
+        .where(
+          and(
+            eq(learnedPreferenceRules.userId, userId),
+            eq(learnedPreferenceRules.id, ruleId),
+          ),
+        )
+        .returning()
+        .get();
+      if (!updated) {
+        throw new NotFoundError(`Learned preference rule not found: ${ruleId}`);
+      }
+
+      const allRules = tx
+        .select()
+        .from(learnedPreferenceRules)
+        .where(eq(learnedPreferenceRules.userId, userId))
+        .orderBy(desc(learnedPreferenceRules.createdAt))
+        .all()
+        .map((r) => this.mapLearnedRuleRow(r));
+
+      const snapshot = this.appendLedgerSnapshotInTx(tx, {
+        userId,
+        action: 'toggle_rule',
+        summary: `${enabled ? '重新启用' : '停用'}自进化规则：${updated.value}`,
+        rules: allRules,
+        rolledBackFromVersion: null,
+      });
+
+      return { rule: this.mapLearnedRuleRow(updated), snapshot };
+    });
+  }
+
+  deleteLearnedPreferenceRule(
+    userId: string,
+    ruleId: string,
+  ): { deletedId: string; snapshot: PreferenceLedgerSnapshot } {
+    return this.db.transaction((tx) => {
+      const existing = tx
+        .select()
+        .from(learnedPreferenceRules)
+        .where(
+          and(
+            eq(learnedPreferenceRules.userId, userId),
+            eq(learnedPreferenceRules.id, ruleId),
+          ),
+        )
+        .get();
+      if (!existing) {
+        throw new NotFoundError(`Learned preference rule not found: ${ruleId}`);
+      }
+
+      tx.delete(learnedPreferenceRules)
+        .where(eq(learnedPreferenceRules.id, ruleId))
+        .run();
+
+      const allRules = tx
+        .select()
+        .from(learnedPreferenceRules)
+        .where(eq(learnedPreferenceRules.userId, userId))
+        .orderBy(desc(learnedPreferenceRules.createdAt))
+        .all()
+        .map((r) => this.mapLearnedRuleRow(r));
+
+      const snapshot = this.appendLedgerSnapshotInTx(tx, {
+        userId,
+        action: 'delete_rule',
+        summary: `删除自进化规则：${existing.value}`,
+        rules: allRules,
+        rolledBackFromVersion: null,
+      });
+
+      return { deletedId: ruleId, snapshot };
+    });
+  }
+
+  listPreferenceLedgerSnapshots(
+    userId: string,
+    limit = 30,
+  ): PreferenceLedgerSnapshot[] {
+    const rows = this.db
+      .select()
+      .from(preferenceLedgerSnapshots)
+      .where(eq(preferenceLedgerSnapshots.userId, userId))
+      .orderBy(desc(preferenceLedgerSnapshots.version))
+      .limit(limit)
+      .all();
+    return rows.map((r) => this.mapLedgerSnapshotRow(r));
+  }
+
+  /**
+   * 一键回滚学习账本至指定历史版本号（targetVersion），并追加一条新的 rollback 快照，
+   * 保证每一次回滚本身也是可追溯、可再次反悔的。
+   */
+  rollbackPreferenceLedger(
+    userId: string,
+    targetVersion: number,
+  ): {
+    rules: LearnedPreferenceRule[];
+    snapshot: PreferenceLedgerSnapshot;
+  } {
+    return this.db.transaction((tx) => {
+      const targetRow = tx
+        .select()
+        .from(preferenceLedgerSnapshots)
+        .where(
+          and(
+            eq(preferenceLedgerSnapshots.userId, userId),
+            eq(preferenceLedgerSnapshots.version, targetVersion),
+          ),
+        )
+        .get();
+
+      if (!targetRow) {
+        throw new NotFoundError(
+          `Preference ledger version ${targetVersion} not found`,
+        );
+      }
+
+      const restoredRules = JSON.parse(
+        targetRow.rulesSnapshotJson,
+      ) as LearnedPreferenceRule[];
+
+      tx.delete(learnedPreferenceRules)
+        .where(eq(learnedPreferenceRules.userId, userId))
+        .run();
+
+      for (const rule of restoredRules) {
+        tx.insert(learnedPreferenceRules)
+          .values({
+            id: rule.id,
+            userId,
+            evolutionRunId: rule.evolutionRunId ?? null,
+            origin: 'auto_learned',
+            kind: rule.kind,
+            value: rule.value,
+            enabled: rule.enabled ? 1 : 0,
+            confidence: rule.confidence,
+            rationale: rule.rationale,
+            evidenceJson: JSON.stringify(rule.evidence),
+            createdAt: rule.createdAt,
+            updatedAt: rule.updatedAt,
+          })
+          .run();
+      }
+
+      const snapshot = this.appendLedgerSnapshotInTx(tx, {
+        userId,
+        action: 'rollback',
+        summary: `回滚至版本 v${targetVersion}（恢复 ${restoredRules.length} 条规则）`,
+        rules: restoredRules,
+        rolledBackFromVersion: targetVersion,
+      });
+
+      return { rules: restoredRules, snapshot };
+    });
+  }
+
+  /**
+   * 查询近期因命中 AI 自进化排除规则而被跳过的蒸馏片段审计日志（防误杀透明回放）。
+   */
+  listInterceptedTriageLogs(
+    userId: string,
+    limit = 30,
+  ): InterceptedTriageLog[] {
+    const userRuns = this.db
+      .select({ id: agentRuns.id })
+      .from(agentRuns)
+      .where(
+        and(eq(agentRuns.userId, userId), eq(agentRuns.runType, 'distill')),
+      )
+      .all();
+    const runIds = userRuns.map((r) => r.id);
+    if (runIds.length === 0) return [];
+
+    const rows = this.db
+      .select()
+      .from(agentRunSteps)
+      .where(
+        and(
+          inArray(agentRunSteps.runId, runIds),
+          eq(agentRunSteps.stepName, 'distill.triage.auto_intercepted'),
+        ),
+      )
+      .orderBy(desc(agentRunSteps.createdAt))
+      .limit(limit)
+      .all();
+
+    return rows.map((row) => {
+      const match = row.outputSummary.match(/\[自进化规则拦截:\s*([^\]]+)\]/);
+      return {
+        stepId: row.id,
+        runId: row.runId,
+        source: row.toolName,
+        inputSummary: row.inputSummary,
+        outputSummary: row.outputSummary,
+        matchedRule: match?.[1]?.trim() ?? null,
+        createdAt: row.createdAt,
+      };
+    });
+  }
+
+  private appendLedgerSnapshotInTx(
+    tx: Parameters<Parameters<BetterSQLite3Database<typeof schema>['transaction']>[0]>[0],
+    params: {
+      userId: string;
+      action: LedgerAction;
+      summary: string;
+      rules: LearnedPreferenceRule[];
+      rolledBackFromVersion: number | null;
+    },
+  ): PreferenceLedgerSnapshot {
+    const latest = tx
+      .select({ version: preferenceLedgerSnapshots.version })
+      .from(preferenceLedgerSnapshots)
+      .where(eq(preferenceLedgerSnapshots.userId, params.userId))
+      .orderBy(desc(preferenceLedgerSnapshots.version))
+      .limit(1)
+      .get();
+
+    const nextVersion = (latest?.version ?? 0) + 1;
+    const now = new Date().toISOString();
+    const row = {
+      id: crypto.randomUUID(),
+      userId: params.userId,
+      version: nextVersion,
+      action: params.action,
+      summary: params.summary,
+      rulesSnapshotJson: JSON.stringify(params.rules),
+      rolledBackFromVersion: params.rolledBackFromVersion,
+      createdAt: now,
+    };
+    tx.insert(preferenceLedgerSnapshots).values(row).run();
+    return this.mapLedgerSnapshotRow(row);
+  }
+
+  private mapDreamingProposalRow(
+    row: typeof dreamingProposals.$inferSelect,
+  ): DreamingProposal {
+    return {
+      id: row.id,
+      userId: row.userId,
+      runId: row.runId,
+      kind: row.kind as DreamingProposalKind,
+      status: row.status as DreamingProposalStatus,
+      title: row.title,
+      rationale: row.rationale,
+      targetPaths: JSON.parse(row.targetPathsJson) as string[],
+      primaryPath: row.primaryPath,
+      suggestedAction: row.suggestedAction,
+      draftCardPayload: row.draftCardJson
+        ? (JSON.parse(row.draftCardJson) as DreamingMilestoneDraft)
+        : null,
+      appliedCommitHash: row.appliedCommitHash,
+      createdCardId: row.createdCardId,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  }
+
+  private mapLearnedRuleRow(
+    row: typeof learnedPreferenceRules.$inferSelect,
+  ): LearnedPreferenceRule {
+    return {
+      id: row.id,
+      userId: row.userId,
+      evolutionRunId: row.evolutionRunId,
+      origin: 'auto_learned',
+      kind: row.kind as LearnedRuleKind,
+      value: row.value,
+      enabled: row.enabled === 1,
+      confidence: row.confidence as LearnedRuleConfidence,
+      rationale: row.rationale,
+      evidence: JSON.parse(row.evidenceJson) as LearnedRuleEvidence[],
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  }
+
+  private mapLedgerSnapshotRow(
+    row: typeof preferenceLedgerSnapshots.$inferSelect,
+  ): PreferenceLedgerSnapshot {
+    return {
+      id: row.id,
+      userId: row.userId,
+      version: row.version,
+      action: row.action as LedgerAction,
+      summary: row.summary,
+      rules: JSON.parse(row.rulesSnapshotJson) as LearnedPreferenceRule[],
+      rolledBackFromVersion: row.rolledBackFromVersion,
+      createdAt: row.createdAt,
     };
   }
 

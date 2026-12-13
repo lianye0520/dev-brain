@@ -202,3 +202,78 @@ export const appSettings = sqliteTable(
   },
   (table) => [primaryKey({ columns: [table.userId, table.key] })],
 );
+
+/**
+ * 9. Phase 8：周期性 Wiki 反刍整理提案表（Human-in-the-Loop，不静默修改已审阅 Wiki）。
+ */
+export const dreamingProposals = sqliteTable(
+  'dreaming_proposals',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().default('local'),
+    runId: text('run_id').notNull(),
+    kind: text('kind').notNull(),
+    status: text('status').notNull().default('pending'),
+    title: text('title').notNull(),
+    rationale: text('rationale').notNull(),
+    targetPathsJson: text('target_paths_json').notNull(),
+    primaryPath: text('primary_path'),
+    suggestedAction: text('suggested_action').notNull(),
+    draftCardJson: text('draft_card_json'),
+    appliedCommitHash: text('applied_commit_hash'),
+    createdCardId: text('created_card_id'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    index('idx_dreaming_proposals_user_status').on(
+      table.userId,
+      table.status,
+      table.createdAt,
+    ),
+  ],
+);
+
+/**
+ * 10. Phase 9：AI 自进化偏好规则表（每条规则强制带证据卡片引用与 auto_learned 来源标识）。
+ */
+export const learnedPreferenceRules = sqliteTable(
+  'learned_preference_rules',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().default('local'),
+    evolutionRunId: text('evolution_run_id'),
+    origin: text('origin').notNull().default('auto_learned'),
+    kind: text('kind').notNull(),
+    value: text('value').notNull(),
+    enabled: integer('enabled').notNull().default(1),
+    confidence: text('confidence').notNull().default('medium'),
+    rationale: text('rationale').notNull(),
+    evidenceJson: text('evidence_json').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    index('idx_learned_pref_rules_user').on(table.userId, table.enabled),
+  ],
+);
+
+/**
+ * 11. Phase 9：偏好自进化不可变版本账本表（记录每次采纳/启停/删除/回滚后的规则快照，支持一键回滚）。
+ */
+export const preferenceLedgerSnapshots = sqliteTable(
+  'preference_ledger_snapshots',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().default('local'),
+    version: integer('version').notNull(),
+    action: text('action').notNull(),
+    summary: text('summary').notNull(),
+    rulesSnapshotJson: text('rules_snapshot_json').notNull(),
+    rolledBackFromVersion: integer('rolled_back_from_version'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_pref_ledger_user_version').on(table.userId, table.version),
+  ],
+);

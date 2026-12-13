@@ -6,6 +6,7 @@
  * - 遇到 409 回滚冲突或 422 链接抓取失败时保留结构化响应体供界面展示明确指引。
  */
 import type {
+  AdoptEvolutionRulesRequest,
   AgentProbeResponse,
   AgentRun,
   AgentRunType,
@@ -19,8 +20,14 @@ import type {
   ClipJobRecord,
   DailyBriefing,
   DraftCard,
+  DreamingProposal,
+  DreamingProposalStatus,
+  EvolutionCandidateRule,
+  LearnedPreferenceRule,
   ManualIngestRequest,
   NotifierConfig,
+  PreferenceEvolutionLedgerResponse,
+  PreferenceLedgerSnapshot,
   RevertResult,
   SubmitReviewRequest,
   UpdateDraftCardRequest,
@@ -73,14 +80,60 @@ export type WikiPagesApiResponse =
   | { mode: 'list'; pages: WikiPage[] }
   | { mode: 'search'; hits: WikiSearchHit[] };
 
+export interface DreamingRunResponse {
+  summary: string;
+  graphDigest: {
+    totalPages: number;
+    candidateDuplicatePairs: Array<{
+      pathA: string;
+      pathB: string;
+      reason: string;
+    }>;
+    candidateCrossLinkPairs: Array<{
+      pathA: string;
+      pathB: string;
+      sharedTags: string[];
+    }>;
+    orphanPaths: string[];
+    recentCareerPaths: string[];
+  };
+  proposals: DreamingProposal[];
+  run: AgentRun;
+}
+
+export interface ApplyDreamingProposalsResponse {
+  appliedProposals: DreamingProposal[];
+  commitHash: string | null;
+  changedFiles: string[];
+  createdCardIds: string[];
+  run: AgentRun | null;
+}
+
+export interface PreferenceEvolutionRunResponse {
+  summary: string;
+  feedbackStats: {
+    totalReviewed: number;
+    discardedCount: number;
+    compiledCount: number;
+    approvedCount: number;
+    topDiscardedTags: Array<{ tag: string; discarded: number; kept: number }>;
+    topKeptTags: Array<{ tag: string; kept: number; discarded: number }>;
+  };
+  candidates: EvolutionCandidateRule[];
+  run: AgentRun;
+}
+
 export interface SchedulerHealthStatus {
   running: boolean;
   distillCron: string;
   reminderCron: string;
+  dreamingEnabled?: boolean;
+  dreamingCron?: string;
   timezone: string;
   lastDistillRunAt: string | null;
   lastReminderCheckAt: string | null;
   lastReminderSentAt: string | null;
+  lastDreamingRunAt?: string | null;
 }
 
 export interface HealthApiResponse {
@@ -276,6 +329,91 @@ export class DevBrainApiClient {
   /** 实时探测本机 Coding Agent 连接、目录存在性与入库统计 */
   probeAgents() {
     return this.request<AgentProbeResponse>('/api/agents/probe');
+  }
+
+  // ==================== Phase 8: Dreaming 反刍整理 ====================
+
+  runDreaming() {
+    return this.request<DreamingRunResponse>('/api/dreaming/run', {
+      method: 'POST',
+    });
+  }
+
+  listDreamingProposals(status?: DreamingProposalStatus) {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+    return this.request<{ proposals: DreamingProposal[] }>(
+      `/api/dreaming/proposals${qs}`,
+    );
+  }
+
+  applyDreamingProposals(proposalIds: string[]) {
+    return this.request<ApplyDreamingProposalsResponse>(
+      '/api/dreaming/proposals/apply',
+      {
+        method: 'POST',
+        body: JSON.stringify({ proposalIds }),
+      },
+    );
+  }
+
+  dismissDreamingProposal(id: string) {
+    return this.request<{ proposal: DreamingProposal }>(
+      `/api/dreaming/proposals/${encodeURIComponent(id)}/dismiss`,
+      { method: 'POST' },
+    );
+  }
+
+  // ==================== Phase 9: 偏好自进化与版本账本 ====================
+
+  runPreferenceEvolution() {
+    return this.request<PreferenceEvolutionRunResponse>('/api/evolution/run', {
+      method: 'POST',
+    });
+  }
+
+  adoptEvolutionRules(req: AdoptEvolutionRulesRequest) {
+    return this.request<{
+      addedRules: LearnedPreferenceRule[];
+      allRules: LearnedPreferenceRule[];
+      snapshot: PreferenceLedgerSnapshot;
+    }>('/api/evolution/rules/adopt', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  getPreferenceLedger() {
+    return this.request<PreferenceEvolutionLedgerResponse>(
+      '/api/evolution/ledger',
+    );
+  }
+
+  toggleLearnedRule(id: string, enabled: boolean) {
+    return this.request<{
+      rule: LearnedPreferenceRule;
+      snapshot: PreferenceLedgerSnapshot;
+    }>(`/api/evolution/rules/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    });
+  }
+
+  deleteLearnedRule(id: string) {
+    return this.request<{
+      deletedId: string;
+      snapshot: PreferenceLedgerSnapshot;
+    }>(`/api/evolution/rules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  rollbackPreferenceLedger(version: number) {
+    return this.request<{
+      rules: LearnedPreferenceRule[];
+      snapshot: PreferenceLedgerSnapshot;
+    }>(`/api/evolution/ledger/${encodeURIComponent(String(version))}/rollback`, {
+      method: 'POST',
+    });
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {

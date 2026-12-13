@@ -57,6 +57,8 @@ export class DistillationPipeline {
     existingSummaries?: Map<string, string>;
     categories?: KnowledgeCategoryConfig[];
     briefingStyle?: BriefingStyleConfig;
+    autoLearnedExcludedTopics?: string[];
+    autoLearnedCustomRules?: string[];
     trace: TraceRecorder;
   }): Promise<DistillationRunResult> {
     const { briefingDate, segments, trace } = params;
@@ -130,6 +132,7 @@ export class DistillationPipeline {
         priorRollingSummary: priorSummary,
         categories: configuredCategories,
         excludedTopics: params.briefingStyle?.excludedTopics,
+        autoLearnedExcludedTopics: params.autoLearnedExcludedTopics,
         gateway: this.gateway,
         trace,
       });
@@ -183,12 +186,31 @@ export class DistillationPipeline {
       };
     }
 
+    // 合并手动偏好与已启用的 AI 自进化规则，传递给 Abstractor（脱敏铁律仍保持最高优先级）
+    const mergedBriefingStyle: BriefingStyleConfig | undefined =
+      params.briefingStyle ||
+      (params.autoLearnedExcludedTopics?.length ?? 0) > 0 ||
+      (params.autoLearnedCustomRules?.length ?? 0) > 0
+        ? {
+            detailLevel: params.briefingStyle?.detailLevel ?? 'balanced',
+            tone: params.briefingStyle?.tone ?? 'pragmatic',
+            customRules: [
+              ...(params.briefingStyle?.customRules ?? []),
+              ...(params.autoLearnedCustomRules ?? []),
+            ],
+            excludedTopics: [
+              ...(params.briefingStyle?.excludedTopics ?? []),
+              ...(params.autoLearnedExcludedTopics ?? []),
+            ],
+          }
+        : undefined;
+
     const abstractRes = await runAbstractor({
       briefingDate,
       highlights,
       segmentLookup,
       categories: configuredCategories,
-      briefingStyle: params.briefingStyle,
+      briefingStyle: mergedBriefingStyle,
       gateway: this.gateway,
       trace,
     });

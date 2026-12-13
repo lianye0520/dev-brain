@@ -964,4 +964,340 @@ describe('Server AI Pipeline end-to-end', () => {
       ),
     ).toBe(true);
   });
+
+  it('runs Phase 8 Dreaming inspection without mutating Wiki, applies selected proposals atomically, and supports git revert', async () => {
+    const gateway = new ScriptedLlmGateway();
+
+    gateway.onToolTurn = async (params, idx) => {
+      const system = params.system;
+      // 1) Dreaming 只读巡检轮次
+      if (system.includes('Dreaming Inspector')) {
+        if (idx === 0) {
+          return {
+            text: '',
+            toolCalls: [
+              {
+                toolCallId: 'dream-read-1',
+                toolName: 'read_page',
+                args: { path: 'knowledge/redis-cache.md' },
+              },
+            ],
+          };
+        }
+        return {
+          text: '核实两篇 Redis 缓存词条高度重叠，建议合并并生成履历里程碑草稿。',
+          toolCalls: [],
+        };
+      }
+
+      // 2) 用户勾选确认后由 WikiCompilerAgent 执行合并与软重定向
+      if (params.messages.length === 1) {
+        return {
+          text: '',
+          toolCalls: [
+            {
+              toolCallId: 'm-1',
+              toolName: 'update_page',
+              args: {
+                path: 'knowledge/redis-cache.md',
+                changeSummary: '融合雪崩防护内容至主词条',
+                frontmatter: {
+                  id: 'redis-cache',
+                  title: 'Redis 缓存三害防护体系',
+                  summary: '统一覆盖缓存穿透、击穿与雪崩治理方案。',
+                  category: 'knowledge',
+                  tags: ['redis', 'cache'],
+                  created_at: '2026-12-01',
+                  updated_at: '2026-12-13',
+                  sources: ['briefing-2026-12-08', 'dreaming-2026-12-13'],
+                },
+                contentMd:
+                  '## 穿透与击穿\n\n布隆过滤器与互斥锁。\n\n## 雪崩防护\n\nTTL 随机抖动。',
+              },
+            },
+            {
+              toolCallId: 'm-2',
+              toolName: 'update_page',
+              args: {
+                path: 'knowledge/redis-avalanche.md',
+                changeSummary: '改为指向主词条的合并重定向存根',
+                frontmatter: {
+                  id: 'redis-avalanche',
+                  title: 'Redis 缓存雪崩防护（已合并）',
+                  summary: '内容已合并至 knowledge/redis-cache.md。',
+                  category: 'knowledge',
+                  tags: ['redis', 'merged-redirect'],
+                  created_at: '2026-12-02',
+                  updated_at: '2026-12-13',
+                  sources: ['briefing-2026-12-09', 'dreaming-2026-12-13'],
+                },
+                contentMd: '> 本文已合并至 [Redis 缓存三害防护体系](./redis-cache.md)。',
+              },
+            },
+          ],
+        };
+      }
+      return {
+        text: '合并两篇 Redis 缓存词条并保留软重定向存根',
+        toolCalls: [],
+      };
+    };
+
+    gateway.onStructured = async (params) => {
+      expect(params.schemaName).toBe('DreamingMaintenanceReport');
+      return {
+        object: {
+          summary: '发现 1 组重复词条与 1 项阶段履历亮点。',
+          proposals: [
+            {
+              kind: 'merge_pages',
+              title: '合并两篇 Redis 缓存防护词条',
+              rationale: '两篇文章同属 Redis 缓存稳定性专题且标签高度重合。',
+              targetPaths: [
+                'knowledge/redis-cache.md',
+                'knowledge/redis-avalanche.md',
+              ],
+              primaryPath: 'knowledge/redis-cache.md',
+              suggestedAction: '合并进 redis-cache.md 并将次页改为软重定向。',
+              draftCardPayload: null,
+            },
+            {
+              kind: 'career_milestone',
+              title: '阶段性高并发缓存治理亮点',
+              rationale: '综合近期多篇缓存与限流实践。',
+              targetPaths: ['knowledge/redis-cache.md'],
+              primaryPath: null,
+              suggestedAction: '生成今日履历亮点草稿卡。',
+              draftCardPayload: {
+                category: 'career',
+                title: '高并发缓存稳定性体系沉淀',
+                summary: '系统化梳理并落地缓存穿透/击穿/雪崩防护标准。',
+                contentMd: '## 阶段性成果\n\n沉淀完整缓存稳定性体系。',
+                tags: ['redis', 'milestone'],
+              },
+            },
+          ],
+        },
+        usage: { inputTokens: 280, outputTokens: 160 },
+      };
+    };
+
+    const { app, wikiStore } = await setupPipelineHarness(gateway);
+    await wikiStore.createPage(
+      'knowledge',
+      'redis-cache',
+      {
+        id: 'redis-cache',
+        title: 'Redis 缓存穿透与击穿',
+        summary: '布隆过滤器与互斥锁。',
+        category: 'knowledge',
+        tags: ['redis', 'cache'],
+        created_at: '2026-12-01',
+        updated_at: '2026-12-08',
+        sources: ['briefing-2026-12-08'],
+      },
+      '## 穿透\n\n布隆过滤器。',
+    );
+    await wikiStore.createPage(
+      'knowledge',
+      'redis-avalanche',
+      {
+        id: 'redis-avalanche',
+        title: 'Redis 缓存雪崩防护',
+        summary: '随机 TTL。',
+        category: 'knowledge',
+        tags: ['redis', 'cache'],
+        created_at: '2026-12-02',
+        updated_at: '2026-12-09',
+        sources: ['briefing-2026-12-09'],
+      },
+      '## 雪崩\n\n随机 TTL。',
+    );
+    await wikiStore.commitChanges({ summary: 'seed wiki pages', existingCommits: [] });
+
+    // 1. 触发只读巡检：不修改任何 Wiki 文件，生成 2 条 pending 提案
+    const dreamRes = await app.request('/api/dreaming/run', { method: 'POST' });
+    expect(dreamRes.status).toBe(200);
+    const dreamJson = await dreamRes.json();
+    expect(dreamJson.proposals).toHaveLength(2);
+    await expect(wikiStore.ensureCleanWorkspace()).resolves.toBeUndefined();
+
+    // 2. 用户确认执行两条提案：生成 1 条 Git Commit + 1 张今日履历草稿卡
+    const proposalIds = dreamJson.proposals.map((p: { id: string }) => p.id);
+    const applyRes = await app.request('/api/dreaming/proposals/apply', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ proposalIds }),
+    });
+    expect(applyRes.status).toBe(200);
+    const applyJson = await applyRes.json();
+    expect(applyJson.commitHash).toBeTruthy();
+    expect(applyJson.createdCardIds).toHaveLength(1);
+    expect(applyJson.changedFiles.sort()).toEqual([
+      'knowledge/redis-avalanche.md',
+      'knowledge/redis-cache.md',
+    ]);
+
+    const mergedMain = await wikiStore.readPage('knowledge/redis-cache.md');
+    expect(mergedMain?.contentMd).toContain('雪崩防护');
+    const redirectPage = await wikiStore.readPage('knowledge/redis-avalanche.md');
+    expect(redirectPage?.frontmatter.tags).toContain('merged-redirect');
+
+    // 3. 验证反刍生成的独立 Git Commit 可通过现有回滚接口一键恢复
+    const revertRes = await app.request(
+      `/api/wiki/commits/${applyJson.commitHash}/revert`,
+      { method: 'POST' },
+    );
+    expect(revertRes.status).toBe(200);
+    const restoredPage = await wikiStore.readPage('knowledge/redis-avalanche.md');
+    expect(restoredPage?.frontmatter.tags).not.toContain('merged-redirect');
+  });
+
+  it('runs Phase 9 preference self-evolution with ledger snapshots, rollback, and transparent triage interception audit', async () => {
+    const gateway = new ScriptedLlmGateway();
+
+    gateway.onStructured = async (params) => {
+      if (params.schemaName === 'PreferenceEvolutionCandidates') {
+        return {
+          object: {
+            summary: '识别到用户反复丢弃基础命令行参数速查卡片。',
+            candidates: [
+              {
+                kind: 'excluded_topic',
+                value: '基础命令行参数速查',
+                confidence: 'high',
+                rationale: '历史 2 张命令行参数卡片均被丢弃。',
+                evidenceCardIds: ['card-d1', 'card-d2'],
+                evidenceReasons: {
+                  'card-d1': '纯 tar 参数速查',
+                  'card-d2': '纯 find 参数速查',
+                },
+              },
+            ],
+          },
+        };
+      }
+      if (params.schemaName === 'SessionChunkTriage') {
+        expect(params.system).toContain('[AI 自进化排除] 基础命令行参数速查');
+        return {
+          object: {
+            hasValue: false,
+            discardReason: '命中排除主题：基础命令行参数速查',
+            matchedAutoExcludedRule: '基础命令行参数速查',
+            valuableHighlights: [],
+            updatedRollingSummary: '仅查询命令行参数',
+          },
+        };
+      }
+      throw new Error(`Unexpected schemaName: ${params.schemaName}`);
+    };
+
+    const { app, repo } = await setupPipelineHarness(gateway);
+    const b1 = repo.createOrGetBriefing('local', '2026-12-10', 'completed');
+    repo.createDraftCard({
+      id: 'card-d1',
+      briefingId: b1.id,
+      userId: 'local',
+      category: 'knowledge',
+      title: 'tar 压缩参数速查',
+      summary: 'tar -czvf 参数',
+      contentMd: 'tar 参数',
+      tags: ['cli'],
+      sourceRefs: [],
+      reviewStatus: 'discarded',
+    });
+    repo.createDraftCard({
+      id: 'card-d2',
+      briefingId: b1.id,
+      userId: 'local',
+      category: 'knowledge',
+      title: 'find 查找参数速查',
+      summary: 'find -name 参数',
+      contentMd: 'find 参数',
+      tags: ['cli'],
+      sourceRefs: [],
+      reviewStatus: 'discarded',
+    });
+    repo.createDraftCard({
+      id: 'card-k1',
+      briefingId: b1.id,
+      userId: 'local',
+      category: 'career',
+      title: '网关限流架构优化',
+      summary: '滑动窗口限流',
+      contentMd: '限流实践',
+      tags: ['redis'],
+      sourceRefs: [],
+      reviewStatus: 'compiled',
+    });
+
+    // 1. 分析历史反馈 -> 产出带证据候选规则
+    const evoRes = await app.request('/api/evolution/run', { method: 'POST' });
+    expect(evoRes.status).toBe(200);
+    const evoJson = await evoRes.json();
+    expect(evoJson.candidates).toHaveLength(1);
+    expect(evoJson.candidates[0].evidence).toHaveLength(2);
+
+    // 2. 采纳候选规则 -> 写入规则表并生成账本快照 v1
+    const adoptRes = await app.request('/api/evolution/rules/adopt', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        evolutionRunId: evoJson.run.id,
+        candidates: evoJson.candidates,
+      }),
+    });
+    expect(adoptRes.status).toBe(200);
+    const adoptJson = await adoptRes.json();
+    expect(adoptJson.snapshot.version).toBe(1);
+    const ruleId = adoptJson.addedRules[0].id as string;
+
+    // 3. 触发一次蒸馏 -> 命中自进化规则被跳过，并可在 GET /api/evolution/ledger 透明审计
+    await app.request('/api/ingest/segments', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        segments: [
+          {
+            source: 'codex',
+            externalSessionId: 'sess-cli-test',
+            seq: 0,
+            contentHash: 'h-cli-1',
+            capturedAt: '2026-12-13T04:00:00.000Z',
+            messages: [{ role: 'user', content: 'tar 怎么排除 dist 文件夹？' }],
+            redactionMeta: { totalHits: 0, ruleCounts: {} },
+          },
+        ],
+      }),
+    });
+    const genRes = await app.request('/api/briefings/generate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ date: '2026-12-13' }),
+    });
+    expect(genRes.status).toBe(200);
+    expect((await genRes.json()).generatedCardCount).toBe(0);
+
+    const ledger1 = await (await app.request('/api/evolution/ledger')).json();
+    expect(ledger1.interceptedLogs).toHaveLength(1);
+    expect(ledger1.interceptedLogs[0].matchedRule).toBe('基础命令行参数速查');
+
+    // 4. 停用规则生成 v2，再一键回滚到 v1 生成 v3，规则恢复为 enabled=true
+    const toggleRes = await app.request(`/api/evolution/rules/${ruleId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(toggleRes.status).toBe(200);
+    expect((await toggleRes.json()).snapshot.version).toBe(2);
+
+    const rollbackRes = await app.request('/api/evolution/ledger/1/rollback', {
+      method: 'POST',
+    });
+    expect(rollbackRes.status).toBe(200);
+    const rollbackJson = await rollbackRes.json();
+    expect(rollbackJson.snapshot.version).toBe(3);
+    expect(rollbackJson.snapshot.rolledBackFromVersion).toBe(1);
+    expect(rollbackJson.rules[0].enabled).toBe(true);
+  });
 });

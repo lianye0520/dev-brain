@@ -16,18 +16,22 @@ import {
 } from '@devbrain/ai-core';
 import {
   type AdapterProbeSnapshot,
+  AdoptEvolutionRulesRequestSchema,
   AgentRunTypeSchema,
+  ApplyDreamingProposalsRequestSchema,
   AppSettingsSchema,
   CardCategorySchema,
   CardRewriteRequestSchema,
   ClipIngestRequestSchema,
   CollectorHeartbeatSchema,
   DateStringSchema,
+  DreamingProposalStatusSchema,
   IngestSegmentsRequestSchema,
   ManualIngestRequestSchema,
   NotifierConfigSchema,
   SessionSourceSchema,
   SubmitReviewRequestSchema,
+  ToggleLearnedRuleRequestSchema,
   UpdateDraftCardRequestSchema,
   type RevertResult,
 } from '@devbrain/shared';
@@ -534,6 +538,96 @@ export function createApp(deps: AppDeps): Hono {
       return c.json({ error: 'Agent run not found' }, 404);
     }
     return c.json({ run });
+  });
+
+  // ==================== Phase 8: Dreaming 反刍整理路由 ====================
+
+  /** 触发一次只读 Wiki 反刍巡检，生成待确认提案（不直接修改 Wiki 文件） */
+  app.post('/api/dreaming/run', webAuth, async (c) => {
+    const result = await orchestrator.runDreaming(userId);
+    return c.json(result);
+  });
+
+  /** 列出反刍整理提案（可选按 ?status=pending|applied|dismissed 过滤） */
+  app.get('/api/dreaming/proposals', webAuth, (c) => {
+    const rawStatus = c.req.query('status');
+    const status = rawStatus
+      ? DreamingProposalStatusSchema.parse(rawStatus)
+      : undefined;
+    const proposals = repo.listDreamingProposals(userId, { status, limit: 60 });
+    return c.json({ proposals });
+  });
+
+  /** 批量确认并执行勾选的反刍提案（生成草稿卡或独立 Git Commit） */
+  app.post('/api/dreaming/proposals/apply', webAuth, async (c) => {
+    const body = await c.req.json();
+    const parsed = ApplyDreamingProposalsRequestSchema.parse(body);
+    const result = await orchestrator.applyDreamingProposals(
+      userId,
+      parsed.proposalIds,
+    );
+    return c.json(result);
+  });
+
+  /** 忽略单条反刍整理提案 */
+  app.post('/api/dreaming/proposals/:id/dismiss', webAuth, (c) => {
+    const id = c.req.param('id');
+    const proposal = repo.dismissDreamingProposal(userId, id);
+    return c.json({ proposal });
+  });
+
+  // ==================== Phase 9: 偏好自进化与版本账本路由 ====================
+
+  /** 触发一次历史审阅正负反馈反思，产出带强卡片证据的候选自进化规则 */
+  app.post('/api/evolution/run', webAuth, async (c) => {
+    const result = await orchestrator.runPreferenceEvolution(userId);
+    return c.json(result);
+  });
+
+  /** 采纳用户勾选的候选自进化规则，并向学习账本写入新的不可变版本快照 */
+  app.post('/api/evolution/rules/adopt', webAuth, async (c) => {
+    const body = await c.req.json();
+    const parsed = AdoptEvolutionRulesRequestSchema.parse(body);
+    const result = repo.adoptLearnedPreferenceRules(
+      userId,
+      parsed.evolutionRunId ?? null,
+      parsed.candidates,
+    );
+    return c.json(result);
+  });
+
+  /** 读取完整的偏好自进化账本（当前自进化规则 + 历史版本快照 + 近期自进化拦截审计日志） */
+  app.get('/api/evolution/ledger', webAuth, (c) => {
+    const rules = repo.listLearnedPreferenceRules(userId);
+    const snapshots = repo.listPreferenceLedgerSnapshots(userId, 30);
+    const interceptedLogs = repo.listInterceptedTriageLogs(userId, 30);
+    return c.json({ rules, snapshots, interceptedLogs });
+  });
+
+  /** 单条启停自进化规则（同步记录账本版本快照） */
+  app.patch('/api/evolution/rules/:id', webAuth, async (c) => {
+    const id = c.req.param('id');
+    const body = await c.req.json();
+    const parsed = ToggleLearnedRuleRequestSchema.parse(body);
+    const result = repo.toggleLearnedPreferenceRule(userId, id, parsed.enabled);
+    return c.json(result);
+  });
+
+  /** 删除单条自进化规则（同步记录账本版本快照，仍可通过历史版本回滚找回） */
+  app.delete('/api/evolution/rules/:id', webAuth, (c) => {
+    const id = c.req.param('id');
+    const result = repo.deleteLearnedPreferenceRule(userId, id);
+    return c.json(result);
+  });
+
+  /** 一键回滚自进化规则账本到指定历史版本号 */
+  app.post('/api/evolution/ledger/:version/rollback', webAuth, (c) => {
+    const rawVersion = Number(c.req.param('version'));
+    if (!Number.isInteger(rawVersion) || rawVersion < 1) {
+      throw new BadRequestError('Invalid preference ledger version');
+    }
+    const result = repo.rollbackPreferenceLedger(userId, rawVersion);
+    return c.json(result);
   });
 
   return app;

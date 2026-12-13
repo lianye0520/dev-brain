@@ -8,16 +8,21 @@
  */
 import crypto from 'node:crypto';
 import {
+  buildDreamingMaintenanceCards,
   clusterCardsForCompilation,
   computeCompilerBudget,
   DistillationPipeline,
+  DreamingInspectorAgent,
   extractClipCard,
   rewriteCardAndProposeRules,
+  runPreferenceEvolutionAnalysis,
   summarizeText,
   WikiCompilerAgent,
   type LlmGateway,
+  type ReviewFeedbackSummary,
   type TraceRecorder,
   type TraceStepInput,
+  type WikiGraphDigest,
 } from '@devbrain/ai-core';
 import type {
   AgentRun,
@@ -27,6 +32,8 @@ import type {
   ClipIngestResponse,
   ClipJobRecord,
   DailyBriefing,
+  DreamingProposal,
+  EvolutionCandidateRule,
   SessionSource,
   SubmitReviewRequest,
 } from '@devbrain/shared';
@@ -73,14 +80,38 @@ interface InternalClipJob {
   record: ClipJobRecord;
 }
 
+export interface DreamingRunApiResult {
+  summary: string;
+  graphDigest: WikiGraphDigest;
+  proposals: DreamingProposal[];
+  run: AgentRun;
+}
+
+export interface ApplyDreamingProposalsResult {
+  appliedProposals: DreamingProposal[];
+  commitHash: string | null;
+  changedFiles: string[];
+  createdCardIds: string[];
+  run: AgentRun | null;
+}
+
+export interface PreferenceEvolutionRunResult {
+  summary: string;
+  feedbackStats: ReviewFeedbackSummary;
+  candidates: EvolutionCandidateRule[];
+  run: AgentRun;
+}
+
 /**
- * 负责协调蒸馏、划词快车道、Wiki 分簇编译与运行追踪记录的核心编排服务。
+ * 负责协调蒸馏、划词快车道、Wiki 分簇编译、Phase 8 反刍巡检与 Phase 9 偏好自进化的核心编排服务。
  */
 export class AgentOrchestrator {
   private distillInFlight = false;
   private compileInFlight = false;
+  private dreamingInFlight = false;
   private readonly pipeline: DistillationPipeline;
   private readonly compilerAgent: WikiCompilerAgent;
+  private readonly dreamingAgent: DreamingInspectorAgent;
   private readonly leaseTtlMs: number;
   private readonly getNow: () => Date;
   private readonly clipJobs: InternalClipJob[] = [];
@@ -94,6 +125,7 @@ export class AgentOrchestrator {
   ) {
     this.pipeline = new DistillationPipeline(llmGateway);
     this.compilerAgent = new WikiCompilerAgent(llmGateway);
+    this.dreamingAgent = new DreamingInspectorAgent(llmGateway);
     this.leaseTtlMs = options.leaseTtlMs ?? DEFAULT_SEGMENT_LEASE_TTL_MS;
     this.getNow = options.now ?? (() => new Date());
   }
@@ -192,12 +224,26 @@ export class AgentOrchestrator {
             messages: s.messages!,
           }));
 
+        // 加载已启用的 Phase 9 AI 自进化规则，以显式标签透传给蒸馏流水线，命中跳过时会记录透明审计日志
+        const activeLearnedRules = this.repo.listLearnedPreferenceRules(
+          userId,
+          { enabledOnly: true },
+        );
+        const autoLearnedExcludedTopics = activeLearnedRules
+          .filter((r) => r.kind === 'excluded_topic')
+          .map((r) => r.value);
+        const autoLearnedCustomRules = activeLearnedRules
+          .filter((r) => r.kind === 'custom_rule')
+          .map((r) => r.value);
+
         const result = await this.pipeline.run({
           briefingDate: targetDate,
           segments: distillInput,
           existingSummaries,
           categories: settings.categories,
           briefingStyle: settings.briefingStyle,
+          autoLearnedExcludedTopics,
+          autoLearnedCustomRules,
           trace,
         });
 
@@ -754,6 +800,326 @@ export class AgentOrchestrator {
       entry.record.status = 'failed';
       entry.record.errorMessage = errMsg;
       entry.record.finishedAt = this.getNow().toISOString();
+    }
+  }
+
+  /**
+   * Phase 8：触发一次只读 Wiki 反刍巡检（Dreaming Inspector）。
+   * 仅生成待确认提案（merge_pages / add_cross_links / career_milestone），绝不修改任何 Wiki 文件。
+   */
+  async runDreaming(userId: string): Promise<DreamingRunApiResult> {
+    if (this.dreamingInFlight) {
+      throw new ConflictError('A Wiki dreaming inspection is already in progress');
+    }
+
+    this.dreamingInFlight = true;
+    const startedMs = Date.now();
+    const now = this.getNow();
+    const settings = this.repo.getSettings(userId);
+    const todayDate = formatDateInTimezone(now, settings.schedule.timezone);
+
+    const run = this.repo.createAgentRun({
+      userId,
+      runType: 'dreaming',
+      targetId: todayDate,
+      modelSummary: this.llmGateway.getModelSummary(),
+    });
+    const trace = this.createDbTraceRecorder(run.id);
+
+    try {
+      this.wikiStore.setCategories(settings.categories);
+      const pages = await this.wikiStore.listPages();
+
+      // 摘录近期已入库实战卡片摘要，帮助巡检判断是否值得提炼阶段性履历亮点
+      const recentCompiled = this.repo
+        .listRecentDraftCards(userId, 60)
+        .filter((c) => c.reviewStatus === 'compiled')
+        .slice(0, 12);
+      const recentHighlightsText =
+        recentCompiled.length > 0
+          ? recentCompiled
+              .map(
+                (c) =>
+                  `- [${c.category}] ${c.title}：${c.summary} (tags: ${c.tags.join(', ') || '无'})`,
+              )
+              .join('\n')
+          : undefined;
+
+      const outcome = await this.dreamingAgent.inspect({
+        pages,
+        backend: this.wikiStore,
+        categories: settings.categories,
+        briefingDate: todayDate,
+        recentHighlightsText,
+        trace,
+      });
+
+      const persisted = this.repo.createDreamingProposals(
+        userId,
+        run.id,
+        outcome.proposals,
+      );
+
+      const finishedRun = this.repo.finishAgentRun(run.id, {
+        status: 'succeeded',
+        totalInputTokens: outcome.totalUsage.inputTokens,
+        totalOutputTokens: outcome.totalUsage.outputTokens,
+        durationMs: Date.now() - startedMs,
+      });
+
+      return {
+        summary: outcome.summary,
+        graphDigest: outcome.graphDigest,
+        proposals: persisted,
+        run: finishedRun,
+      };
+    } catch (error) {
+      this.repo.finishAgentRun(run.id, {
+        status: 'failed',
+        totalInputTokens: 0,
+        totalOutputTokens: 0,
+        durationMs: Date.now() - startedMs,
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    } finally {
+      this.dreamingInFlight = false;
+    }
+  }
+
+  /**
+   * Phase 8：执行用户勾选确认的反刍提案。
+   * - career_milestone：向当日简报追加一张待审草稿卡片；
+   * - merge_pages / add_cross_links：复用 WikiCompilerAgent + WikiStore 护栏完成合并/补链，
+   *   产生 1 条独立可看 Diff、可一键 git revert 的 Git Commit；中途报错自动 resetWorkspace()。
+   */
+  async applyDreamingProposals(
+    userId: string,
+    proposalIds: string[],
+  ): Promise<ApplyDreamingProposalsResult> {
+    const proposals = this.repo.getDreamingProposalsByIds(userId, proposalIds);
+    if (proposals.length === 0) {
+      throw new NotFoundError('No matching dreaming proposals found');
+    }
+
+    const pendingProposals = proposals.filter((p) => p.status === 'pending');
+    if (pendingProposals.length === 0) {
+      throw new ConflictError('Selected dreaming proposals are no longer pending');
+    }
+
+    const now = this.getNow();
+    const settings = this.repo.getSettings(userId);
+    const todayDate = formatDateInTimezone(now, settings.schedule.timezone);
+
+    const milestoneProposals = pendingProposals.filter(
+      (p) => p.kind === 'career_milestone' && p.draftCardPayload,
+    );
+    const wikiProposals = pendingProposals.filter(
+      (p) => p.kind === 'merge_pages' || p.kind === 'add_cross_links',
+    );
+
+    const appliedProposals: DreamingProposal[] = [];
+    const createdCardIds: string[] = [];
+
+    // 1. 先处理阶段性履历亮点提案 -> 追加进当日简报供用户审阅入库
+    if (milestoneProposals.length > 0) {
+      const briefing = this.repo.createOrGetBriefing(userId, todayDate, 'empty');
+      for (const prop of milestoneProposals) {
+        const draft = prop.draftCardPayload!;
+        const cardId = crypto.randomUUID();
+        this.repo.appendCardsToBriefing(
+          userId,
+          briefing.id,
+          [
+            {
+              id: cardId,
+              briefingId: briefing.id,
+              userId,
+              category: draft.category,
+              title: draft.title,
+              summary: draft.summary,
+              contentMd: draft.contentMd,
+              tags: draft.tags,
+              sourceRefs: [],
+              redactionWarnings: [],
+              userNote: `由周期性反刍整理（Dreaming）综合近期实战提炼：${prop.rationale}`,
+              reviewStatus: 'pending',
+            },
+          ],
+          briefing.overview ?? '已通过 Wiki 反刍整理提炼阶段性履历亮点草稿。',
+        );
+        createdCardIds.push(cardId);
+        appliedProposals.push(
+          this.repo.markDreamingProposalApplied(userId, prop.id, {
+            createdCardId: cardId,
+          }),
+        );
+      }
+    }
+
+    // 2. 处理 Wiki 合并与双向互链提案 -> 交由 WikiCompilerAgent 原子编译提交
+    if (wikiProposals.length === 0) {
+      return {
+        appliedProposals,
+        commitHash: null,
+        changedFiles: [],
+        createdCardIds,
+        run: null,
+      };
+    }
+
+    if (this.compileInFlight) {
+      throw new ConflictError('A Wiki compilation run is already in progress');
+    }
+
+    this.compileInFlight = true;
+    try {
+      await this.wikiStore.ensureCleanWorkspace();
+      const startedMs = Date.now();
+      const run = this.repo.createAgentRun({
+        userId,
+        runType: 'wiki_compile',
+        targetId: `dreaming-${todayDate}`,
+        modelSummary: this.llmGateway.getModelSummary(),
+      });
+      const trace = this.createDbTraceRecorder(run.id);
+
+      let totalInputTokens = 0;
+      let totalOutputTokens = 0;
+
+      try {
+        this.wikiStore.setCategories(settings.categories);
+        await this.wikiStore.ensureCategoryDirs();
+
+        const maintenanceCards = buildDreamingMaintenanceCards(
+          wikiProposals,
+          todayDate,
+        );
+        const budget = computeCompilerBudget(maintenanceCards.length + 1);
+        const compileRes = await this.compilerAgent.compile({
+          cards: maintenanceCards,
+          backend: this.wikiStore,
+          categories: settings.categories,
+          trace,
+          maxSteps: budget.maxSteps,
+          maxTotalTokens: budget.maxTotalTokens,
+        });
+
+        totalInputTokens = compileRes.totalUsage.inputTokens;
+        totalOutputTokens = compileRes.totalUsage.outputTokens;
+
+        const existingCommits = this.repo.listWikiCommits(userId);
+        const gitCommit = await this.wikiStore.commitChanges({
+          summary: `[反刍整理] ${compileRes.commitSummary}`,
+          existingCommits,
+        });
+
+        this.repo.recordWikiCommit({
+          userId,
+          briefingId: null,
+          commitHash: gitCommit.commitHash,
+          summary: `[反刍整理] ${compileRes.commitSummary}`,
+          changedFiles: gitCommit.changedFiles,
+          cardIds: [],
+        });
+
+        for (const prop of wikiProposals) {
+          appliedProposals.push(
+            this.repo.markDreamingProposalApplied(userId, prop.id, {
+              appliedCommitHash: gitCommit.commitHash,
+            }),
+          );
+        }
+
+        const finishedRun = this.repo.finishAgentRun(run.id, {
+          status: 'succeeded',
+          totalInputTokens,
+          totalOutputTokens,
+          durationMs: Date.now() - startedMs,
+        });
+
+        if (settings.gitRemote.enabled && settings.gitRemote.autoPush) {
+          void this.wikiStore.pushToRemote(settings.gitRemote);
+        }
+
+        return {
+          appliedProposals,
+          commitHash: gitCommit.commitHash,
+          changedFiles: gitCommit.changedFiles,
+          createdCardIds,
+          run: finishedRun,
+        };
+      } catch (error) {
+        await this.wikiStore.resetWorkspace();
+        this.repo.finishAgentRun(run.id, {
+          status: 'failed',
+          totalInputTokens,
+          totalOutputTokens,
+          durationMs: Date.now() - startedMs,
+          errorMessage: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      }
+    } finally {
+      this.compileInFlight = false;
+    }
+  }
+
+  /**
+   * Phase 9：分析历史审阅正负反馈，产出带卡片证据的候选自进化规则（不自动生效，交由用户确认写入版本账本）。
+   */
+  async runPreferenceEvolution(
+    userId: string,
+  ): Promise<PreferenceEvolutionRunResult> {
+    const startedMs = Date.now();
+    const settings = this.repo.getSettings(userId);
+    const todayDate = formatDateInTimezone(
+      this.getNow(),
+      settings.schedule.timezone,
+    );
+
+    const run = this.repo.createAgentRun({
+      userId,
+      runType: 'preference_evolution',
+      targetId: todayDate,
+      modelSummary: this.llmGateway.getModelSummary(),
+    });
+    const trace = this.createDbTraceRecorder(run.id);
+
+    try {
+      const recentCards = this.repo.listRecentDraftCards(userId, 200);
+      const existingLearnedRules = this.repo.listLearnedPreferenceRules(userId);
+
+      const outcome = await runPreferenceEvolutionAnalysis({
+        cards: recentCards,
+        briefingStyle: settings.briefingStyle,
+        existingLearnedRules,
+        gateway: this.llmGateway,
+        trace,
+      });
+
+      const finishedRun = this.repo.finishAgentRun(run.id, {
+        status: 'succeeded',
+        totalInputTokens: outcome.usage.inputTokens,
+        totalOutputTokens: outcome.usage.outputTokens,
+        durationMs: Date.now() - startedMs,
+      });
+
+      return {
+        summary: outcome.summary,
+        feedbackStats: outcome.feedbackStats,
+        candidates: outcome.candidates,
+        run: finishedRun,
+      };
+    } catch (error) {
+      this.repo.finishAgentRun(run.id, {
+        status: 'failed',
+        totalInputTokens: 0,
+        totalOutputTokens: 0,
+        durationMs: Date.now() - startedMs,
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
     }
   }
 

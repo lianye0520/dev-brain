@@ -50,10 +50,11 @@ export const ValuableHighlightSchema = z.object({
 });
 export type ValuableHighlight = z.infer<typeof ValuableHighlightSchema>;
 
-/** 降噪阶段结构化输出契约（discardReason 允许 null/undefined 以兼容不同模型的空值习惯） */
+/** 降噪阶段结构化输出契约（discardReason 与 matchedAutoExcludedRule 允许 null/undefined 以兼容不同模型） */
 export const TriageResultSchema = z.object({
   hasValue: z.boolean(),
   discardReason: z.string().nullish(),
+  matchedAutoExcludedRule: z.string().nullish(),
   valuableHighlights: z.array(ValuableHighlightSchema).default([]),
   updatedRollingSummary: z.string().default(''),
 });
@@ -78,17 +79,22 @@ export function createTriageResultSchema(allowedSlugs: string[]) {
   return z.object({
     hasValue: z.boolean(),
     discardReason: z.string().nullish(),
+    matchedAutoExcludedRule: z
+      .string()
+      .nullish()
+      .describe('若因命中【AI 自进化排除主题】而被跳过，填对应的规则原文；否则留空/null'),
     valuableHighlights: z.array(dynamicHighlight).default([]),
     updatedRollingSummary: z.string().default(''),
   });
 }
 
 /**
- * 基于用户自定义「目录即提示词（Directory-as-Prompt）」与语义排除主题列表动态生成降噪系统提示词。
+ * 基于用户自定义「目录即提示词（Directory-as-Prompt）」与语义排除主题列表（区分手动与 AI 自进化）动态生成降噪系统提示词。
  */
 export function buildTriageSystemPrompt(
   categories: KnowledgeCategoryConfig[],
   excludedTopics: string[] = [],
+  autoLearnedExcludedTopics: string[] = [],
 ): string {
   const active = resolveActiveCategories(categories);
   const categoryGuide = active
@@ -96,9 +102,25 @@ export function buildTriageSystemPrompt(
     .join('\n');
 
   const cleanExcluded = excludedTopics.map((t) => t.trim()).filter(Boolean);
+  const cleanAutoExcluded = autoLearnedExcludedTopics
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  const exclusionLines: string[] = [];
+  if (cleanExcluded.length > 0) {
+    exclusionLines.push(
+      ...cleanExcluded.map((topic) => `- [手动排除] ${topic}`),
+    );
+  }
+  if (cleanAutoExcluded.length > 0) {
+    exclusionLines.push(
+      ...cleanAutoExcluded.map((topic) => `- [AI 自进化排除] ${topic}`),
+    );
+  }
+
   const exclusionSection =
-    cleanExcluded.length > 0
-      ? `\n【用户明确排除的主题（最高优先级，命中即跳过）】\n以下主题是用户明确要求不要蒸馏进日常简报与知识库的内容（即使技术质量很高也不得提取）：\n${cleanExcluded.map((topic) => `- ${topic}`).join('\n')}\n规则：\n- 若整段对话主要属于上述任一排除主题，必须直接判定 hasValue = false，valuableHighlights = []，并在 discardReason 中写明「命中排除主题：<对应主题>」；\n- 若同一长会话中混有排除主题与无关的常规工程讨论，只提取与排除主题无关的常规工程亮点，严禁提取任何属于排除主题的内容。\n`
+    exclusionLines.length > 0
+      ? `\n【用户明确排除的主题（最高优先级，命中即跳过）】\n以下主题不参与蒸馏进日常简报与知识库（即使技术质量很高也不得提取）：\n${exclusionLines.join('\n')}\n规则：\n- 若整段对话主要属于上述任一排除主题，必须直接判定 hasValue = false，valuableHighlights = []，并在 discardReason 中写明「命中排除主题：<对应主题>」；\n- 若命中的是带 [AI 自进化排除] 标记的规则，务必同时把对应规则原文填入 matchedAutoExcludedRule 字段，方便用户在运行追踪中审计纠偏；\n- 若同一长会话中混有排除主题与无关的常规工程讨论，只提取与排除主题无关的常规工程亮点，严禁提取任何属于排除主题的内容。\n`
       : '';
 
   return `你是 DevBrain 的研发信息降噪助手。
@@ -124,10 +146,18 @@ export async function runChunkTriage(params: {
   priorRollingSummary?: string;
   categories?: KnowledgeCategoryConfig[];
   excludedTopics?: string[];
+  autoLearnedExcludedTopics?: string[];
   gateway: LlmGateway;
   trace: TraceRecorder;
 }): Promise<{ result: TriageResult; usage: TokenUsage; modelId: string }> {
-  const { chunk, priorRollingSummary, excludedTopics, gateway, trace } = params;
+  const {
+    chunk,
+    priorRollingSummary,
+    excludedTopics,
+    autoLearnedExcludedTopics = [],
+    gateway,
+    trace,
+  } = params;
   const activeCategories = resolveActiveCategories(params.categories);
   const allowedSlugs = activeCategories.map((c) => c.slug);
   const startedAt = Date.now();
@@ -146,7 +176,11 @@ export async function runChunkTriage(params: {
   try {
     const { object, usage, modelId } = await gateway.generateStructured({
       role: 'fast',
-      system: buildTriageSystemPrompt(activeCategories, excludedTopics),
+      system: buildTriageSystemPrompt(
+        activeCategories,
+        excludedTopics,
+        autoLearnedExcludedTopics,
+      ),
       prompt,
       schema: createTriageResultSchema(allowedSlugs),
       schemaName: 'SessionChunkTriage',
@@ -162,16 +196,34 @@ export async function runChunkTriage(params: {
       })),
     };
 
+    // 识别是否因「AI 自进化排除规则」被跳过，若是则以专用 stepName 透明记入追踪，方便防误杀回看
+    const matchedAutoRule = resolveMatchedAutoRule(
+      normalizedResult,
+      autoLearnedExcludedTopics,
+    );
+    const isAutoIntercepted =
+      !normalizedResult.hasValue && Boolean(matchedAutoRule);
+    const transcriptPreview = chunk.formattedTranscript
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120);
+
     await trace.recordStep({
-      stepName: 'distill.triage',
+      stepName: isAutoIntercepted
+        ? 'distill.triage.auto_intercepted'
+        : 'distill.triage',
       toolName: chunk.source,
       inputSummary: summarizeText(
-        `${chunk.chunkId} (${chunk.estimatedTokens} est tokens)`,
+        isAutoIntercepted
+          ? `${chunk.chunkId} | 摘要: ${transcriptPreview}`
+          : `${chunk.chunkId} (${chunk.estimatedTokens} est tokens)`,
       ),
       outputSummary: summarizeText(
         normalizedResult.hasValue
           ? `保留 ${normalizedResult.valuableHighlights.length} 条高价值亮点: ${normalizedResult.valuableHighlights.map((h) => h.topic).join(' / ')}`
-          : `判定为噪音跳过: ${normalizedResult.discardReason ?? '无有效结论'}`,
+          : isAutoIntercepted
+            ? `[自进化规则拦截: ${matchedAutoRule}] ${normalizedResult.discardReason ?? '命中自进化排除主题'}`
+            : `判定为噪音跳过: ${normalizedResult.discardReason ?? '无有效结论'}`,
       ),
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,
@@ -195,4 +247,25 @@ export async function runChunkTriage(params: {
     });
     throw error;
   }
+}
+
+function resolveMatchedAutoRule(
+  result: TriageResult,
+  autoLearnedExcludedTopics: string[],
+): string | null {
+  const cleanRules = autoLearnedExcludedTopics.map((r) => r.trim()).filter(Boolean);
+  if (cleanRules.length === 0) return null;
+
+  const explicit = result.matchedAutoExcludedRule?.trim();
+  if (explicit) {
+    return explicit;
+  }
+  const reason = result.discardReason?.trim() ?? '';
+  if (!reason) return null;
+  for (const rule of cleanRules) {
+    if (reason.toLowerCase().includes(rule.toLowerCase())) {
+      return rule;
+    }
+  }
+  return null;
 }

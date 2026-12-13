@@ -18,6 +18,8 @@ import {
   DEFAULT_BRIEFING_STYLE,
   DEFAULT_KNOWLEDGE_CATEGORIES,
   DailyBriefingSchema,
+  DreamingProposalSchema,
+  LearnedPreferenceRuleSchema,
   ManualIngestRequestSchema,
   NormalizedSessionSegmentSchema,
   UpdateDraftCardRequestSchema,
@@ -246,6 +248,8 @@ describe('@devbrain/shared schemas', () => {
         distillCron: '30 18 * * *',
         reminderCron: '0 22 * * *',
         timezone: 'Asia/Shanghai',
+        dreamingEnabled: false,
+        dreamingCron: '0 21 * * 0',
       });
       expect(settings.notifier).toEqual({
         type: 'none',
@@ -447,6 +451,59 @@ describe('@devbrain/shared schemas', () => {
         finishedAt: '2026-12-09T10:00:02.000Z',
       });
       expect(job.status).toBe('succeeded');
+    });
+  });
+
+  describe('Phase 8 & 9 Dreaming & Preference Evolution schemas', () => {
+    it('validates DreamingProposalSchema and requires non-empty evidence on LearnedPreferenceRuleSchema', () => {
+      const proposal = DreamingProposalSchema.parse({
+        id: 'prop-1',
+        userId: 'local',
+        runId: 'run-dream-1',
+        kind: 'merge_pages',
+        status: 'pending',
+        title: '合并两篇重复 Redis 缓存词条',
+        rationale: '两篇文章均聚焦 Redis 缓存穿透与击穿，标签高度重叠。',
+        targetPaths: ['knowledge/redis-cache.md', 'knowledge/redis-penetration.md'],
+        primaryPath: 'knowledge/redis-cache.md',
+        suggestedAction: '合并进 knowledge/redis-cache.md 并将旧页设为合并重定向。',
+        draftCardPayload: null,
+        appliedCommitHash: null,
+        createdCardId: null,
+        createdAt: '2026-12-13T10:00:00.000Z',
+        updatedAt: '2026-12-13T10:00:00.000Z',
+      });
+      expect(proposal.kind).toBe('merge_pages');
+
+      const validRule = LearnedPreferenceRuleSchema.parse({
+        id: 'rule-1',
+        userId: 'local',
+        evolutionRunId: 'run-evo-1',
+        kind: 'excluded_topic',
+        value: '日常命令行参数速查',
+        enabled: true,
+        confidence: 'high',
+        rationale: '近 14 天内 3 张纯命令参数卡片均被丢弃。',
+        evidence: [
+          {
+            cardId: 'card-1',
+            cardTitle: 'tar 与 find 命令参数整理',
+            category: 'knowledge',
+            reviewStatus: 'discarded',
+            reason: '纯工具语法速查被丢弃',
+          },
+        ],
+        createdAt: '2026-12-13T10:00:00.000Z',
+        updatedAt: '2026-12-13T10:00:00.000Z',
+      });
+      expect(validRule.origin).toBe('auto_learned');
+
+      // 护栏：禁止没有证据卡片支撑的自进化规则
+      const noEvidence = LearnedPreferenceRuleSchema.safeParse({
+        ...validRule,
+        evidence: [],
+      });
+      expect(noEvidence.success).toBe(false);
     });
   });
 });

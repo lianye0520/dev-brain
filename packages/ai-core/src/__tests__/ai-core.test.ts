@@ -12,16 +12,21 @@ import type {
   WikiSearchHit,
 } from '@devbrain/shared';
 import {
+  analyzeWikiGraph,
   buildAbstractSystemPrompt,
   buildCompilerSystemPrompt,
+  buildDreamingMaintenanceCards,
   buildTriageSystemPrompt,
   chunkSessionSegments,
   clusterCardsForCompilation,
   computeCompilerBudget,
   DistillationPipeline,
+  DreamingInspectorAgent,
   extractClipCard,
   InMemoryTraceRecorder,
   rewriteCardAndProposeRules,
+  runPreferenceEvolutionAnalysis,
+  summarizeReviewFeedback,
   WikiCompilerAgent,
   WikiCompilerBudgetError,
   WikiCompilerMaxStepsError,
@@ -1284,6 +1289,316 @@ describe('@devbrain/ai-core', () => {
       expect(seenUserPrompt).toContain('聚合写入同一份体系化专题 Wiki 文档');
       expect(res.mutatedPaths).toEqual(['knowledge/redis-interview-core.md']);
       expect(res.stepsExecuted).toBe(4);
+    });
+  });
+
+  describe('Phase 8 & 9: Dreaming Inspector & Preference Evolution', () => {
+    it('scans wiki graph, enforces read-only tools during Dreaming, filters hallucinated paths, and builds safe maintenance cards', async () => {
+      const backend = new InMemoryWikiBackend();
+      const page1 = await backend.createPage(
+        'knowledge',
+        'redis-cache',
+        {
+          id: 'redis-cache',
+          title: 'Redis 缓存穿透与击穿',
+          summary: '布隆过滤器与互斥锁。',
+          category: 'knowledge',
+          tags: ['redis', 'cache'],
+          created_at: '2026-12-01',
+          updated_at: '2026-12-08',
+          sources: ['briefing-2026-12-08'],
+        },
+        '## 穿透\n\n使用布隆过滤器。',
+      );
+      const page2 = await backend.createPage(
+        'knowledge',
+        'redis-avalanche',
+        {
+          id: 'redis-avalanche',
+          title: 'Redis 缓存雪崩防护',
+          summary: '随机 TTL 防雪崩。',
+          category: 'knowledge',
+          tags: ['redis', 'cache'],
+          created_at: '2026-12-02',
+          updated_at: '2026-12-09',
+          sources: ['briefing-2026-12-09'],
+        },
+        '## 雪崩\n\nTTL 随机抖动。',
+      );
+      const careerPage = await backend.createPage(
+        'career',
+        'gateway-redis-limit',
+        {
+          id: 'gateway-redis-limit',
+          title: '网关 Redis 限流压测优化',
+          summary: '稳住 1.5 万 QPS。',
+          category: 'career',
+          tags: ['redis', 'gateway'],
+          created_at: '2026-12-05',
+          updated_at: '2026-12-10',
+          sources: ['briefing-2026-12-10'],
+        },
+        '## 成果\n\n稳住 1.5 万 QPS。',
+      );
+
+      const digest = analyzeWikiGraph([page1, page2, careerPage]);
+      expect(digest.candidateDuplicatePairs).toHaveLength(1);
+      expect(digest.candidateDuplicatePairs[0]?.pathA).toBe(
+        'knowledge/redis-cache.md',
+      );
+      expect(digest.candidateCrossLinkPairs.length).toBeGreaterThanOrEqual(2);
+      expect(digest.orphanPaths).toHaveLength(3);
+
+      let sawWriteForbidden = false;
+      const gateway = new MockLlmGateway({
+        onToolTurn: async (params, idx) => {
+          if (idx === 0) {
+            return {
+              text: '',
+              toolCalls: [
+                {
+                  toolCallId: 'r1',
+                  toolName: 'read_page',
+                  args: { path: 'knowledge/redis-cache.md' },
+                },
+                // 故意模拟模型越权尝试写文件，应被只读巡检硬拦下
+                {
+                  toolCallId: 'bad-write',
+                  toolName: 'create_page',
+                  args: { category: 'knowledge', slug: 'illegal' },
+                },
+              ],
+            };
+          }
+          const lastMsg = JSON.stringify(
+            params.messages[params.messages.length - 1],
+          );
+          if (lastMsg.includes('strictly read-only')) {
+            sawWriteForbidden = true;
+          }
+          return {
+            text: '已核实两篇 Redis 缓存词条高度重叠，且与网关限流实战页可补互链。',
+            toolCalls: [],
+          };
+        },
+        onStructured: async () => ({
+          object: {
+            summary: '发现 1 组重复词条与 1 组跨目录关联机会。',
+            proposals: [
+              {
+                kind: 'merge_pages',
+                title: '合并两篇 Redis 缓存异常处理词条',
+                rationale: '两篇同属 Redis 缓存稳定性专题。',
+                targetPaths: [
+                  'knowledge/redis-cache.md',
+                  'knowledge/redis-avalanche.md',
+                ],
+                primaryPath: 'knowledge/redis-cache.md',
+                suggestedAction: '合并进 redis-cache.md 并将次页软重定向。',
+                draftCardPayload: null,
+              },
+              {
+                kind: 'add_cross_links',
+                title: '幻觉路径提案应被过滤',
+                rationale: '不存在的路径',
+                targetPaths: [
+                  'knowledge/redis-cache.md',
+                  'knowledge/not-exist.md',
+                ],
+                primaryPath: null,
+                suggestedAction: '应被过滤',
+                draftCardPayload: null,
+              },
+              {
+                kind: 'career_milestone',
+                title: '12 月高并发稳定性阶段性亮点',
+                rationale: '汇总近期 Redis 限流与缓存治理实战。',
+                targetPaths: ['career/gateway-redis-limit.md'],
+                primaryPath: null,
+                suggestedAction: '生成简历亮点草稿卡。',
+                draftCardPayload: {
+                  category: 'career',
+                  title: '高并发网关限流与缓存稳定性体系建设',
+                  summary: '通过 Redis 滑动窗口与缓存治理稳住 1.5 万 QPS。',
+                  contentMd: '## 阶段性成果\n\n压测稳住 1.5 万 QPS。',
+                  tags: ['redis', 'milestone'],
+                },
+              },
+            ],
+          },
+          usage: { inputTokens: 300, outputTokens: 180 },
+        }),
+      });
+
+      const agent = new DreamingInspectorAgent(gateway);
+      const trace = new InMemoryTraceRecorder();
+      const res = await agent.inspect({
+        pages: [page1, page2, careerPage],
+        backend,
+        briefingDate: '2026-12-13',
+        trace,
+      });
+
+      expect(sawWriteForbidden).toBe(true);
+      expect(res.proposals).toHaveLength(2);
+      expect(res.proposals.map((p) => p.kind)).toEqual([
+        'merge_pages',
+        'career_milestone',
+      ]);
+
+      const maintenanceCards = buildDreamingMaintenanceCards(
+        [
+          {
+            id: 'p1',
+            userId: 'local',
+            runId: 'r1',
+            ...res.proposals[0]!,
+            status: 'pending',
+            appliedCommitHash: null,
+            createdCardId: null,
+            createdAt: '2026-12-13T10:00:00.000Z',
+            updatedAt: '2026-12-13T10:00:00.000Z',
+          },
+        ],
+        '2026-12-13',
+      );
+      expect(maintenanceCards).toHaveLength(1);
+      expect(maintenanceCards[0]?.userNote).toContain('merged-redirect');
+    });
+
+    it('mines review feedback with contrastive grounding, strips hallucinated card IDs, and logs auto-learned triage interceptions', async () => {
+      const sampleCards = [
+        {
+          id: 'c-d1',
+          category: 'knowledge',
+          title: 'tar 命令压缩解压参数速查',
+          summary: 'tar -czvf 基础用法',
+          tags: ['cli', 'linux'],
+          reviewStatus: 'discarded' as const,
+          userNote: null,
+          createdAt: '2026-12-10T10:00:00.000Z',
+        },
+        {
+          id: 'c-d2',
+          category: 'knowledge',
+          title: 'find 命令按时间筛选文件参数',
+          summary: 'find -mtime 用法',
+          tags: ['cli', 'shell'],
+          reviewStatus: 'discarded' as const,
+          userNote: null,
+          createdAt: '2026-12-11T10:00:00.000Z',
+        },
+        {
+          id: 'c-k1',
+          category: 'career',
+          title: 'Redis 集群分片扩容实践',
+          summary: '在线无感迁槽',
+          tags: ['redis'],
+          reviewStatus: 'compiled' as const,
+          userNote: null,
+          createdAt: '2026-12-12T10:00:00.000Z',
+        },
+      ];
+
+      const stats = summarizeReviewFeedback(sampleCards);
+      expect(stats.discardedCount).toBe(2);
+      expect(stats.compiledCount).toBe(1);
+      expect(stats.topDiscardedTags[0]?.tag).toBe('cli');
+
+      const evoGateway = new MockLlmGateway({
+        onStructured: async () => ({
+          object: {
+            summary: '识别到用户反复丢弃基础命令行参数速查卡片。',
+            candidates: [
+              {
+                kind: 'excluded_topic',
+                value: '基础 Linux/Shell 命令行参数速查',
+                confidence: 'high',
+                rationale: '连续丢弃 tar/find 参数速查卡片，且保留卡片均为架构实战。',
+                evidenceCardIds: ['c-d1', 'c-d2', 'hallucinated-id'],
+                evidenceReasons: {
+                  'c-d1': '纯命令参数速查被丢弃',
+                  'c-d2': '纯命令参数速查被丢弃',
+                },
+              },
+              {
+                kind: 'excluded_topic',
+                value: '无真实证据支撑的编造规则',
+                confidence: 'low',
+                rationale: '应被过滤',
+                evidenceCardIds: ['non-existent-card'],
+                evidenceReasons: {},
+              },
+            ],
+          },
+          usage: { inputTokens: 250, outputTokens: 120 },
+        }),
+      });
+
+      const evoTrace = new InMemoryTraceRecorder();
+      const evoRes = await runPreferenceEvolutionAnalysis({
+        cards: sampleCards,
+        briefingStyle: {
+          detailLevel: 'balanced',
+          tone: 'pragmatic',
+          customRules: [],
+          excludedTopics: [],
+        },
+        existingLearnedRules: [],
+        gateway: evoGateway,
+        trace: evoTrace,
+      });
+
+      expect(evoRes.candidates).toHaveLength(1);
+      expect(evoRes.candidates[0]?.evidence.map((e) => e.cardId)).toEqual([
+        'c-d1',
+        'c-d2',
+      ]);
+
+      // 验证自进化排除规则注入 Triage Prompt 并在命中时记录 distill.triage.auto_intercepted 透明审计步骤
+      const triageGateway = new MockLlmGateway({
+        onStructured: async (params) => {
+          expect(params.system).toContain('[AI 自进化排除] 基础 Linux/Shell 命令行参数速查');
+          return {
+            object: {
+              hasValue: false,
+              discardReason: '命中排除主题：基础 Linux/Shell 命令行参数速查',
+              matchedAutoExcludedRule: '基础 Linux/Shell 命令行参数速查',
+              valuableHighlights: [],
+              updatedRollingSummary: '仅查询 tar 命令参数',
+            },
+            usage: { inputTokens: 90, outputTokens: 35 },
+          };
+        },
+      });
+
+      const pipeline = new DistillationPipeline(triageGateway);
+      const distillTrace = new InMemoryTraceRecorder();
+      const distillRes = await pipeline.run({
+        briefingDate: '2026-12-13',
+        segments: [
+          {
+            id: 'seg-cli',
+            source: 'codex',
+            externalSessionId: 's-cli',
+            seq: 0,
+            projectName: null,
+            capturedAt: '2026-12-13T08:00:00.000Z',
+            messages: [{ role: 'user', content: 'tar 怎么排除 node_modules 压缩？' }],
+          },
+        ],
+        autoLearnedExcludedTopics: ['基础 Linux/Shell 命令行参数速查'],
+        trace: distillTrace,
+      });
+
+      expect(distillRes.cards).toHaveLength(0);
+      const interceptedStep = distillTrace
+        .getSteps()
+        .find((s) => s.stepName === 'distill.triage.auto_intercepted');
+      expect(interceptedStep).toBeTruthy();
+      expect(interceptedStep?.outputSummary).toContain(
+        '[自进化规则拦截: 基础 Linux/Shell 命令行参数速查]',
+      );
     });
   });
 });
