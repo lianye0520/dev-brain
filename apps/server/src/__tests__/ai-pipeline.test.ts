@@ -567,7 +567,7 @@ describe('Server AI Pipeline end-to-end', () => {
             valuableHighlights: [
               {
                 topic: '按日隔离蒸馏验证',
-                categoryHint: 'knowledge',
+                categoryHint: 'career',
                 keyPoints: ['仅认领目标自然日分段'],
                 evidenceSummary: '测试自然日时间边界',
               },
@@ -581,7 +581,7 @@ describe('Server AI Pipeline end-to-end', () => {
           overview: '当日知识摘要。',
           cards: [
             {
-              category: 'knowledge',
+              category: 'career',
               title: '自然日边界隔离蒸馏验证',
               summary: '确保历史分段不会污染当日简报。',
               contentMd: '## 核心结论\n\n仅蒸馏目标自然日内的对话。',
@@ -726,7 +726,7 @@ describe('Server AI Pipeline end-to-end', () => {
       expect(params.schemaName).toBe('WebClipDraftCard');
       return {
         object: {
-          category: 'knowledge',
+          category: callCount === 1 ? 'knowledge' : 'career',
           title: `Redis 缓存雪崩与击穿防护 #${callCount}`,
           summary: '通过随机 TTL、互斥锁与逻辑过期防止缓存大面积失效。',
           contentMd:
@@ -1115,25 +1115,18 @@ describe('Server AI Pipeline end-to-end', () => {
     );
     await wikiStore.commitChanges({ summary: 'seed wiki pages', existingCommits: [] });
 
-    // 1. 触发只读巡检：不修改任何 Wiki 文件，生成 2 条 pending 提案
+    // 1. 触发默认自动反刍：自动执行 merge_pages（独立 Git Commit）并转化 career_milestone 为待审卡片
     const dreamRes = await app.request('/api/dreaming/run', { method: 'POST' });
     expect(dreamRes.status).toBe(200);
     const dreamJson = await dreamRes.json();
     expect(dreamJson.proposals).toHaveLength(2);
-    await expect(wikiStore.ensureCleanWorkspace()).resolves.toBeUndefined();
-
-    // 2. 用户确认执行两条提案：生成 1 条 Git Commit + 1 张今日履历草稿卡
-    const proposalIds = dreamJson.proposals.map((p: { id: string }) => p.id);
-    const applyRes = await app.request('/api/dreaming/proposals/apply', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ proposalIds }),
-    });
-    expect(applyRes.status).toBe(200);
-    const applyJson = await applyRes.json();
-    expect(applyJson.commitHash).toBeTruthy();
-    expect(applyJson.createdCardIds).toHaveLength(1);
-    expect(applyJson.changedFiles.sort()).toEqual([
+    expect(
+      dreamJson.proposals.every((p: { status: string }) => p.status === 'applied'),
+    ).toBe(true);
+    expect(dreamJson.autoApplied).toBeTruthy();
+    expect(dreamJson.autoApplied.commitHash).toBeTruthy();
+    expect(dreamJson.autoApplied.createdCardIds).toHaveLength(1);
+    expect(dreamJson.autoApplied.changedFiles.sort()).toEqual([
       'knowledge/redis-avalanche.md',
       'knowledge/redis-cache.md',
     ]);
@@ -1143,14 +1136,161 @@ describe('Server AI Pipeline end-to-end', () => {
     const redirectPage = await wikiStore.readPage('knowledge/redis-avalanche.md');
     expect(redirectPage?.frontmatter.tags).toContain('merged-redirect');
 
-    // 3. 验证反刍生成的独立 Git Commit 可通过现有回滚接口一键恢复
+    // 2. 验证自动反刍生成的独立 Git Commit 可通过现有回滚接口一键恢复
     const revertRes = await app.request(
-      `/api/wiki/commits/${applyJson.commitHash}/revert`,
+      `/api/wiki/commits/${dreamJson.autoApplied.commitHash}/revert`,
       { method: 'POST' },
     );
     expect(revertRes.status).toBe(200);
     const restoredPage = await wikiStore.readPage('knowledge/redis-avalanche.md');
     expect(restoredPage?.frontmatter.tags).not.toContain('merged-redirect');
+  });
+
+  it('auto-compiles clean non-career cards while gating career/warnings, and exposes autonomous digest & paginated runs/commits', async () => {
+    const gateway = new ScriptedLlmGateway();
+    gateway.onStructured = async (params) => {
+      if (params.schemaName === 'SessionChunkTriage') {
+        return {
+          object: {
+            hasValue: true,
+            valuableHighlights: [
+              {
+                topic: 'Phase 10 自治闭环验证',
+                categoryHint: 'knowledge',
+                keyPoints: ['自动编译', '安全闸门'],
+                evidenceSummary: '测试默认自治行为',
+              },
+            ],
+            updatedRollingSummary: '完成自治验证',
+          },
+        };
+      }
+      return {
+        object: {
+          overview: '自治与安全闸门验证摘要。',
+          cards: [
+            {
+              category: 'knowledge',
+              title: '无告警知识卡自动入库',
+              summary: '非 career 且无脱敏告警的卡片应自动编译进 Wiki。',
+              contentMd: '## 结论\n\n自动编译写入 Wiki。',
+              tags: ['autonomous'],
+              sourceSegmentIds: [],
+              redactionWarnings: [],
+            },
+            {
+              category: 'career',
+              title: 'Career 里程碑人工拍板',
+              summary: '涉及个人履历必须保留 pending。',
+              contentMd: '## 履历\n\n主导自治架构升级。',
+              tags: ['career'],
+              sourceSegmentIds: [],
+              redactionWarnings: [],
+            },
+            {
+              category: 'knowledge',
+              title: '含脱敏告警模式卡',
+              summary: '含敏感告警的卡片必须保留 pending。',
+              contentMd: '## 注意\n\n检测到内网地址残留。',
+              tags: ['security'],
+              sourceSegmentIds: [],
+              redactionWarnings: ['internal-host-detected'],
+            },
+          ],
+        },
+      };
+    };
+
+    gateway.onToolTurn = async (_params, step) => {
+      if (step === 0) {
+        return {
+          text: '',
+          toolCalls: [
+            {
+              toolCallId: 'auto-1',
+              toolName: 'create_page',
+              args: {
+                category: 'knowledge',
+                slug: 'autonomous-clean-knowledge',
+                frontmatter: {
+                  id: 'autonomous-clean-knowledge',
+                  title: '无告警知识卡自动入库',
+                  summary: '非 career 且无脱敏告警的卡片应自动编译进 Wiki。',
+                  category: 'knowledge',
+                  tags: ['autonomous'],
+                  created_at: '2026-12-10',
+                  updated_at: '2026-12-10',
+                  sources: ['briefing-2026-12-10'],
+                },
+                contentMd: '## 结论\n\n自动编译写入 Wiki。',
+              },
+            },
+          ],
+        };
+      }
+      return { text: '自动编译完成。', toolCalls: [] };
+    };
+
+    const { app } = await setupPipelineHarness(gateway);
+
+    await app.request('/api/ingest/segments', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        segments: [
+          {
+            source: 'codex',
+            externalSessionId: 'sess-auto-1',
+            seq: 0,
+            contentHash: 'h-auto-1',
+            capturedAt: '2026-12-10T04:00:00.000Z',
+            messages: [{ role: 'user', content: '讨论自动编译与安全闸门' }],
+            redactionMeta: { totalHits: 0, ruleCounts: {} },
+          },
+        ],
+      }),
+    });
+
+    const genRes = await app.request('/api/briefings/generate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ date: '2026-12-10' }),
+    });
+    expect(genRes.status).toBe(200);
+    const genJson = await genRes.json();
+    const cards = genJson.briefing.cards as Array<{
+      title: string;
+      reviewStatus: string;
+    }>;
+    expect(cards.find((c) => c.title === '无告警知识卡自动入库')?.reviewStatus).toBe(
+      'compiled',
+    );
+    expect(cards.find((c) => c.title === 'Career 里程碑人工拍板')?.reviewStatus).toBe(
+      'pending',
+    );
+    expect(cards.find((c) => c.title === '含脱敏告警模式卡')?.reviewStatus).toBe(
+      'pending',
+    );
+
+    const digestRes = await app.request('/api/digest/autonomous');
+    expect(digestRes.status).toBe(200);
+    const digest = await digestRes.json();
+    expect(digest.autoCompiledCardCount).toBe(1);
+    expect(digest.pendingReviewCardCount).toBe(2);
+    expect(digest.pendingCareerCardCount).toBe(1);
+    expect(digest.pendingWarningCardCount).toBe(1);
+
+    const runsPageRes = await app.request('/api/runs?status=succeeded&limit=1&offset=0');
+    expect(runsPageRes.status).toBe(200);
+    const runsPageJson = await runsPageRes.json();
+    expect(runsPageJson.runs).toHaveLength(1);
+    expect(typeof runsPageJson.hasMore).toBe('boolean');
+
+    const commitsPageRes = await app.request('/api/wiki/commits?limit=1&offset=0');
+    expect(commitsPageRes.status).toBe(200);
+    const commitsPageJson = await commitsPageRes.json();
+    expect(commitsPageJson.commits).toHaveLength(1);
+    expect(typeof commitsPageJson.hasMore).toBe('boolean');
   });
 
   it('runs Phase 9 preference self-evolution with ledger snapshots, rollback, and transparent triage interception audit', async () => {

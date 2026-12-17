@@ -17,6 +17,7 @@ import {
 import {
   type AdapterProbeSnapshot,
   AdoptEvolutionRulesRequestSchema,
+  AgentRunStatusSchema,
   AgentRunTypeSchema,
   ApplyDreamingProposalsRequestSchema,
   AppSettingsSchema,
@@ -259,10 +260,25 @@ export function createApp(deps: AppDeps): Hono {
     return c.json({ content });
   });
 
-  /** 列出全部 Wiki 编译 Git 提交记录 */
+  /** 列出 Wiki 编译 Git 提交记录（支持可选 ?limit=&offset= 分页） */
   app.get('/api/wiki/commits', webAuth, (c) => {
+    const rawLimit = c.req.query('limit');
+    const rawOffset = c.req.query('offset');
+    if (rawLimit !== undefined || rawOffset !== undefined) {
+      const parsedLimit = rawLimit ? Number(rawLimit) : 20;
+      const limit = Number.isFinite(parsedLimit)
+        ? Math.min(100, Math.max(1, Math.trunc(parsedLimit)))
+        : 20;
+      const parsedOffset = rawOffset ? Number(rawOffset) : 0;
+      const offset = Number.isFinite(parsedOffset)
+        ? Math.max(0, Math.trunc(parsedOffset))
+        : 0;
+      const rows = repo.listWikiCommits(userId, { limit: limit + 1, offset });
+      const hasMore = rows.length > limit;
+      return c.json({ commits: rows.slice(0, limit), hasMore });
+    }
     const commits = repo.listWikiCommits(userId);
-    return c.json({ commits });
+    return c.json({ commits, hasMore: false });
   });
 
   /** 查看某次 Wiki 编译提交的逐文件 Git Diff */
@@ -516,18 +532,37 @@ export function createApp(deps: AppDeps): Hono {
     return c.json(result);
   });
 
-  /** 列出近期 Agent 运行追踪记录（支持按 runType 过滤与 limit 限制） */
+  /** 列出近期 Agent 运行追踪记录（支持 runType / status 过滤与 limit / offset 分页） */
   app.get('/api/runs', webAuth, (c) => {
     const rawType = c.req.query('runType');
     const runType = rawType ? AgentRunTypeSchema.parse(rawType) : undefined;
+    const rawStatus = c.req.query('status');
+    const status = rawStatus ? AgentRunStatusSchema.parse(rawStatus) : undefined;
     const rawLimit = c.req.query('limit');
     const parsedLimit = rawLimit ? Number(rawLimit) : 30;
     const limit = Number.isFinite(parsedLimit)
       ? Math.min(100, Math.max(1, Math.trunc(parsedLimit)))
       : 30;
+    const rawOffset = c.req.query('offset');
+    const parsedOffset = rawOffset ? Number(rawOffset) : 0;
+    const offset = Number.isFinite(parsedOffset)
+      ? Math.max(0, Math.trunc(parsedOffset))
+      : 0;
 
-    const runs = repo.listAgentRuns(userId, { runType, limit });
-    return c.json({ runs });
+    const rows = repo.listAgentRuns(userId, {
+      runType,
+      status,
+      limit: limit + 1,
+      offset,
+    });
+    const hasMore = rows.length > limit;
+    return c.json({ runs: rows.slice(0, limit), hasMore });
+  });
+
+  /** Phase 10C：过去 24 小时 Agent 自治战报汇总（自动入库、自动反刍 Commit、自进化拦截与待审履历/告警数） */
+  app.get('/api/digest/autonomous', webAuth, (c) => {
+    const digest = repo.getAutonomousDigest(userId, new Date().toISOString(), 24);
+    return c.json(digest);
   });
 
   /** 查看单次 Agent 运行详情（含全部有序步骤、Tool Call 与 Token 消耗明细） */

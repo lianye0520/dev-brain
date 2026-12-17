@@ -31,6 +31,7 @@ import {
   type AgentRunType,
   type AgentSource,
   type AppSettings,
+  type AutonomousDigestResponse,
   type BriefingCalendarDay,
   type BriefingStatus,
   type CardCategory,
@@ -648,14 +649,24 @@ export class ServerRepository {
     return this.mapWikiCommitRow(row);
   }
 
-  /** 按时间倒序列出所有 Wiki 编译提交历史 */
-  listWikiCommits(userId: string): WikiCommitRecord[] {
-    const rows = this.db
+  /** 按时间倒序列出所有 Wiki 编译提交历史（支持可选 limit/offset 分页） */
+  listWikiCommits(
+    userId: string,
+    options: { limit?: number; offset?: number } = {},
+  ): WikiCommitRecord[] {
+    const baseQuery = this.db
       .select()
       .from(wikiCommits)
       .where(eq(wikiCommits.userId, userId))
-      .orderBy(desc(wikiCommits.createdAt))
-      .all();
+      .orderBy(desc(wikiCommits.createdAt));
+
+    const rows =
+      options.limit !== undefined
+        ? baseQuery
+            .limit(options.limit)
+            .offset(options.offset ?? 0)
+            .all()
+        : baseQuery.all();
 
     return rows.map((row) => this.mapWikiCommitRow(row));
   }
@@ -1377,14 +1388,22 @@ export class ServerRepository {
     return updated.length;
   }
 
-  /** 列出近期 Agent 运行记录（按时间倒序） */
+  /** 列出近期 Agent 运行记录（按时间倒序，支持 runType / status 过滤与分页） */
   listAgentRuns(
     userId: string,
-    options: { limit?: number; runType?: AgentRunType } = {},
+    options: {
+      limit?: number;
+      offset?: number;
+      runType?: AgentRunType;
+      status?: AgentRunStatus;
+    } = {},
   ): AgentRun[] {
     const conditions = [eq(agentRuns.userId, userId)];
     if (options.runType) {
       conditions.push(eq(agentRuns.runType, options.runType));
+    }
+    if (options.status) {
+      conditions.push(eq(agentRuns.status, options.status));
     }
 
     const rows = this.db
@@ -1393,6 +1412,7 @@ export class ServerRepository {
       .where(and(...conditions))
       .orderBy(desc(agentRuns.createdAt))
       .limit(options.limit ?? 30)
+      .offset(options.offset ?? 0)
       .all();
 
     return rows.map((row) => this.mapAgentRunRow(row));
@@ -2219,6 +2239,109 @@ export class ServerRepository {
       rules: JSON.parse(row.rulesSnapshotJson) as LearnedPreferenceRule[],
       rolledBackFromVersion: row.rolledBackFromVersion,
       createdAt: row.createdAt,
+    };
+  }
+
+  /** 聚合过去 24 小时 Agent 自治战报（Phase 10C） */
+  getAutonomousDigest(
+    userId: string,
+    nowIso: string = new Date().toISOString(),
+    windowHours = 24,
+  ): AutonomousDigestResponse {
+    const nowMs = Date.parse(nowIso);
+    const cutoffIso = new Date(
+      (Number.isNaN(nowMs) ? Date.now() : nowMs) - windowHours * 3600_000,
+    ).toISOString();
+
+    const recentCommits = this.db
+      .select()
+      .from(wikiCommits)
+      .where(
+        and(
+          eq(wikiCommits.userId, userId),
+          gte(wikiCommits.createdAt, cutoffIso),
+        ),
+      )
+      .orderBy(desc(wikiCommits.createdAt))
+      .all()
+      .map((r) => this.mapWikiCommitRow(r));
+
+    const autoDreamingCommits = recentCommits.filter(
+      (c) =>
+        c.summary.startsWith('[自动反刍]') ||
+        c.summary.startsWith('[反刍整理]'),
+    );
+
+    const recentCompiledCards = this.db
+      .select({ id: draftCards.id })
+      .from(draftCards)
+      .where(
+        and(
+          eq(draftCards.userId, userId),
+          eq(draftCards.reviewStatus, 'compiled'),
+          gte(draftCards.updatedAt, cutoffIso),
+        ),
+      )
+      .all();
+
+    const pendingCards = this.db
+      .select({
+        category: draftCards.category,
+        redactionWarningsJson: draftCards.redactionWarningsJson,
+      })
+      .from(draftCards)
+      .where(
+        and(
+          eq(draftCards.userId, userId),
+          eq(draftCards.reviewStatus, 'pending'),
+        ),
+      )
+      .all();
+
+    let pendingCareerCardCount = 0;
+    let pendingWarningCardCount = 0;
+    for (const c of pendingCards) {
+      if (c.category === 'career') pendingCareerCardCount += 1;
+      const warnings = JSON.parse(c.redactionWarningsJson) as string[];
+      if (warnings.length > 0) pendingWarningCardCount += 1;
+    }
+
+    const recentDistillRunIds = this.db
+      .select({ id: agentRuns.id })
+      .from(agentRuns)
+      .where(
+        and(
+          eq(agentRuns.userId, userId),
+          eq(agentRuns.runType, 'distill'),
+          gte(agentRuns.createdAt, cutoffIso),
+        ),
+      )
+      .all()
+      .map((r) => r.id);
+
+    let autoInterceptedCount = 0;
+    if (recentDistillRunIds.length > 0) {
+      autoInterceptedCount = this.db
+        .select({ id: agentRunSteps.id })
+        .from(agentRunSteps)
+        .where(
+          and(
+            inArray(agentRunSteps.runId, recentDistillRunIds),
+            eq(agentRunSteps.stepName, 'distill.triage.auto_intercepted'),
+          ),
+        )
+        .all().length;
+    }
+
+    return {
+      windowHours,
+      generatedAt: nowIso,
+      autoCompiledCardCount: recentCompiledCards.length,
+      autoDreamingCommits,
+      autoInterceptedCount,
+      pendingReviewCardCount: pendingCards.length,
+      pendingCareerCardCount,
+      pendingWarningCardCount,
     };
   }
 

@@ -271,20 +271,57 @@ export class DevBrainScheduler {
     };
   }
 
-  /** 触发一次周期性 Wiki 反刍整理巡检（仅产出提案，不修改 Wiki 正文） */
+  /** 触发一次周期性 Wiki 反刍整理巡检（默认自治执行并推送事后战报） */
   async triggerDreamingNow(): Promise<{
     status: 'ok' | 'skipped_busy' | 'error';
     proposalCount?: number;
+    commitHash?: string | null;
     error?: string;
   }> {
     this.lastDreamingRunAt = this.getNow().toISOString();
     try {
       const result = await this.deps.orchestrator.runDreaming(this.deps.userId);
+      const commitHash = result.autoApplied?.commitHash ?? null;
+      const changedCount = result.autoApplied?.changedFiles.length ?? 0;
+      const createdCardCount = result.autoApplied?.createdCardIds.length ?? 0;
+
       this.log(
         'info',
-        `[devbrain-scheduler] dreaming complete: proposals=${result.proposals.length}`,
+        `[devbrain-scheduler] dreaming complete: proposals=${result.proposals.length}, commit=${commitHash ?? 'none'}, cards=${createdCardCount}`,
       );
-      return { status: 'ok', proposalCount: result.proposals.length };
+
+      if (commitHash || createdCardCount > 0) {
+        const settings = this.deps.repo.getSettings(this.deps.userId);
+        if (settings.notifier.enabled && settings.notifier.type !== 'none') {
+          const base = settings.notifier.publicBaseUrl?.trim().replace(/\/+$/, '');
+          const linkUrl = base ? `${base}/` : undefined;
+          const details: string[] = [];
+          if (commitHash) {
+            details.push(
+              `自动整理并提交 Wiki（${commitHash.slice(0, 7)}，变更 ${changedCount} 个文件，可随时查看 Diff 或一键撤销）`,
+            );
+          }
+          if (createdCardCount > 0) {
+            details.push(`生成 ${createdCardCount} 张阶段性履历亮点草稿待确认`);
+          }
+          void dispatchNotification(
+            settings.notifier,
+            {
+              event: 'reminder',
+              title: 'DevBrain 自动反刍整理战报',
+              body: details.join('；'),
+              linkUrl,
+            },
+            this.deps.fetcher,
+          ).catch(() => {});
+        }
+      }
+
+      return {
+        status: 'ok',
+        proposalCount: result.proposals.length,
+        commitHash,
+      };
     } catch (error) {
       if (error instanceof ConflictError) {
         return { status: 'skipped_busy' };

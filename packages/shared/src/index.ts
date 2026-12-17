@@ -13,3 +13,4 @@ export * from './schemas/settings.js';
 export * from './schemas/tuning.js';
 export * from './schemas/dreaming.js';
 export * from './schemas/evolution.js';
+export * from './schemas/autonomous.js';

@@ -62,7 +62,7 @@ class MockDistillGateway implements LlmGateway {
           valuableHighlights: [
             {
               topic: 'Scheduler Cron Hot Reload',
-              categoryHint: 'knowledge',
+              categoryHint: 'career',
               keyPoints: ['node-cron 任务热重建', 'notified_at 防重复推送'],
               evidenceSummary: '讨论服务端定时调度器与兜底通知去重',
             },
@@ -79,7 +79,7 @@ class MockDistillGateway implements LlmGateway {
         overview: '今日聚焦 DevBrain 定时调度与多端推送集成。',
         cards: [
           {
-            category: 'knowledge',
+            category: 'career',
             title: 'node-cron 动态热重载与幂等兜底提醒模式',
             summary: '通过数据库 notified_at 水位线与同日追加重置避免夜间重复推送。',
             contentMd: '## 关键实践\n\n使用 notified_at 字段记录是否已提醒。',

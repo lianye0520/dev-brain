@@ -10,16 +10,19 @@ import {
   ArrowsClockwise,
   BookOpenText,
   CalendarBlank,
+  CaretDown,
   CaretLeft,
   CaretRight,
   CheckCircle,
   GitCommit,
   MagnifyingGlass,
+  Robot,
   Sparkle,
   X,
 } from '@phosphor-icons/react';
 import type {
   AppSettings,
+  AutonomousDigestResponse,
   BriefingCalendarDay,
   CardCategory,
   DailyBriefing,
@@ -79,6 +82,8 @@ export function BriefingPage({
     getTodayDateString(),
   );
   const [calendarDays, setCalendarDays] = useState<BriefingCalendarDay[]>([]);
+  const [digest, setDigest] = useState<AutonomousDigestResponse | null>(null);
+  const [digestExpanded, setDigestExpanded] = useState(false);
   const [briefing, setBriefing] = useState<DailyBriefing | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
@@ -128,6 +133,15 @@ export function BriefingPage({
     searchQuery,
   ]);
 
+  const refreshDigest = useCallback(async () => {
+    try {
+      const res = await client.getAutonomousDigest();
+      setDigest(res);
+    } catch {
+      // 战报为增强信息，失败不阻塞简报主流程
+    }
+  }, [client]);
+
   const loadLatest = useCallback(async () => {
     setLoading(true);
     resetFilters();
@@ -135,6 +149,7 @@ export function BriefingPage({
       const [res] = await Promise.all([
         client.getLatestBriefing(),
         refreshCalendar(),
+        refreshDigest(),
       ]);
       setBriefing(res.briefing);
       if (res.briefing) {
@@ -150,7 +165,7 @@ export function BriefingPage({
     } finally {
       setLoading(false);
     }
-  }, [client, onNotify, refreshCalendar, resetFilters]);
+  }, [client, onNotify, refreshCalendar, refreshDigest, resetFilters]);
 
   const loadByDate = useCallback(
     async (dateStr: string) => {
@@ -188,6 +203,7 @@ export function BriefingPage({
       setBriefing(res.briefing);
       resetFilters();
       void refreshCalendar();
+      void refreshDigest();
       if (res.processedSegmentCount === 0) {
         onNotify({
           type: 'success',
@@ -218,6 +234,7 @@ export function BriefingPage({
       const res = await client.updateCard(cardId, patch);
       setBriefing(res.briefing);
       void refreshCalendar();
+      void refreshDigest();
       // 编辑详情保存时给出明确提示；单纯勾选入库/丢弃保留即时视觉状态切换不刷屏
       if (
         patch.title !== undefined ||
@@ -246,6 +263,7 @@ export function BriefingPage({
       const res = await client.submitReview(briefing.id, {});
       setBriefing(res.briefing);
       void refreshCalendar();
+      void refreshDigest();
       if (res.compiled) {
         setCompileResult(res);
         onNotify({
@@ -480,6 +498,90 @@ export function BriefingPage({
           </button>
         </div>
       </div>
+
+      {/* Phase 10C：可折叠 Agent 自治战报横幅（过去 24h） */}
+      {digest && (
+        <section className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 px-3.5 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setDigestExpanded((v) => !v)}
+              className="flex flex-1 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-left cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-900">
+                <Robot size={15} className="text-emerald-700" />
+                Agent 自治战报（过去 {digest.windowHours}h）
+              </span>
+              <span className="text-xs text-emerald-800/90 tabular-nums">
+                自动入库 {digest.autoCompiledCardCount} 张 · 自动反刍{' '}
+                {digest.autoDreamingCommits.length} 次 · 自动拦截{' '}
+                {digest.autoInterceptedCount} 条 · 待拍板{' '}
+                {digest.pendingReviewCardCount} 张
+              </span>
+            </button>
+
+            <div className="flex items-center gap-2">
+              {digest.autoDreamingCommits.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onNavigateWiki}
+                  className="inline-flex items-center gap-1 rounded-md border border-emerald-300/80 bg-white px-2 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-50 transition cursor-pointer"
+                >
+                  <BookOpenText size={13} />
+                  去 Wiki 审计
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label={digestExpanded ? '收起自治战报' : '展开自治战报'}
+                onClick={() => setDigestExpanded((v) => !v)}
+                className="rounded-md p-1 text-emerald-700 hover:bg-emerald-100/70 transition cursor-pointer"
+              >
+                {digestExpanded ? (
+                  <CaretDown size={14} />
+                ) : (
+                  <CaretRight size={14} />
+                )}
+              </button>
+            </div>
+          </div>
+
+          {digestExpanded && (
+            <div className="mt-2.5 grid grid-cols-2 sm:grid-cols-4 gap-2 border-t border-emerald-200/70 pt-2.5 text-xs">
+              <div className="rounded-lg bg-white/80 px-2.5 py-2 border border-emerald-100">
+                <div className="text-[11px] text-zinc-500">自动编译入库</div>
+                <div className="mt-0.5 font-semibold text-emerald-800 tabular-nums">
+                  {digest.autoCompiledCardCount} 张
+                </div>
+              </div>
+              <div className="rounded-lg bg-white/80 px-2.5 py-2 border border-emerald-100">
+                <div className="text-[11px] text-zinc-500">自动反刍提交</div>
+                <div className="mt-0.5 font-semibold text-emerald-800 tabular-nums">
+                  {digest.autoDreamingCommits.length} 次
+                </div>
+              </div>
+              <div className="rounded-lg bg-white/80 px-2.5 py-2 border border-emerald-100">
+                <div className="text-[11px] text-zinc-500">低价值自动拦截</div>
+                <div className="mt-0.5 font-semibold text-zinc-800 tabular-nums">
+                  {digest.autoInterceptedCount} 条
+                </div>
+              </div>
+              <div className="rounded-lg bg-white/80 px-2.5 py-2 border border-emerald-100">
+                <div className="text-[11px] text-zinc-500">
+                  待人工拍板（含 Career / 脱敏告警）
+                </div>
+                <div className="mt-0.5 font-semibold text-amber-700 tabular-nums">
+                  {digest.pendingReviewCardCount} 张
+                  <span className="ml-1 text-[11px] font-normal text-zinc-500">
+                    (C:{digest.pendingCareerCardCount} / W:
+                    {digest.pendingWarningCardCount})
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* 按天活跃日历快捷条：清晰列出已有简报或待蒸馏对话的日期，点击按天切换 */}
       {calendarDays.length > 0 && (

@@ -84,6 +84,7 @@ export interface DreamingRunApiResult {
   summary: string;
   graphDigest: WikiGraphDigest;
   proposals: DreamingProposal[];
+  autoApplied: ApplyDreamingProposalsResult | null;
   run: AgentRun;
 }
 
@@ -258,11 +259,13 @@ export class AgentOrchestrator {
         }
 
         let updatedBriefing: DailyBriefing;
+        let hasAutoCompileCandidates = false;
         if (result.cards.length > 0) {
-          updatedBriefing = this.repo.appendCardsToBriefing(
-            userId,
-            existingBriefing.id,
-            result.cards.map((card) => ({
+          const preparedCards = result.cards.map((card) => {
+            const eligible = isCardEligibleForAutoCompile(card);
+            if (eligible) hasAutoCompileCandidates = true;
+            return {
+              id: crypto.randomUUID(),
               briefingId: existingBriefing.id,
               userId,
               category: card.category,
@@ -272,7 +275,15 @@ export class AgentOrchestrator {
               tags: card.tags,
               sourceRefs: card.sourceRefs,
               redactionWarnings: card.redactionWarnings,
-            })),
+              reviewStatus: (eligible ? 'approved' : 'pending') as
+                | 'approved'
+                | 'pending',
+            };
+          });
+          updatedBriefing = this.repo.appendCardsToBriefing(
+            userId,
+            existingBriefing.id,
+            preparedCards,
             result.overview,
           );
         } else {
@@ -300,6 +311,17 @@ export class AgentOrchestrator {
           totalOutputTokens: result.totalUsage.outputTokens,
           durationMs: Date.now() - startedMs,
         });
+
+        // Phase 10B：无敏感告警的非 career 通用知识卡片默认自动编译入库（失败不影响已完成蒸馏）
+        if (hasAutoCompileCandidates) {
+          const compiledBriefing = await this.tryAutoCompileBriefing(
+            userId,
+            updatedBriefing.id,
+          );
+          if (compiledBriefing) {
+            updatedBriefing = compiledBriefing;
+          }
+        }
 
         return {
           briefing: updatedBriefing,
@@ -758,6 +780,9 @@ export class AgentOrchestrator {
         ...(request.pageTitle ? { pageTitle: request.pageTitle } : {}),
       };
 
+      const autoCompileEligible = isCardEligibleForAutoCompile(extracted.card);
+      const shouldApprove = request.autoApprove || autoCompileEligible;
+
       this.repo.appendCardsToBriefing(
         userId,
         briefing.id,
@@ -773,7 +798,7 @@ export class AgentOrchestrator {
             tags: extracted.card.tags,
             sourceRefs: [sourceRef],
             redactionWarnings: extracted.card.redactionWarnings,
-            reviewStatus: request.autoApprove ? 'approved' : 'pending',
+            reviewStatus: shouldApprove ? 'approved' : 'pending',
           },
         ],
         briefing.overview ?? '今日已通过浏览器划词收录结构化学习卡片。',
@@ -785,6 +810,11 @@ export class AgentOrchestrator {
         totalOutputTokens: extracted.usage.outputTokens,
         durationMs: Date.now() - startedMs,
       });
+
+      // Phase 10B：无敏感告警的非 career 划词卡片默认自动编译进 Wiki
+      if (autoCompileEligible) {
+        await this.tryAutoCompileBriefing(userId, briefing.id);
+      }
 
       entry.record.status = 'succeeded';
       entry.record.cardId = cardId;
@@ -870,10 +900,30 @@ export class AgentOrchestrator {
         durationMs: Date.now() - startedMs,
       });
 
+      // Phase 10A（默认自治）：巡检完成后自动执行提案（merge_pages/add_cross_links 直接编译打 Git Commit，
+      // career_milestone 自动落入当日待审草稿卡），无需人工前置审批
+      let autoApplied: ApplyDreamingProposalsResult | null = null;
+      let finalProposals = persisted;
+      if (persisted.length > 0) {
+        try {
+          autoApplied = await this.applyDreamingProposals(
+            userId,
+            persisted.map((p) => p.id),
+          );
+          finalProposals = this.repo.getDreamingProposalsByIds(
+            userId,
+            persisted.map((p) => p.id),
+          );
+        } catch {
+          // 若编译锁被占用或执行失败，提案保留 pending 状态，不影响巡检记录落库
+        }
+      }
+
       return {
         summary: outcome.summary,
         graphDigest: outcome.graphDigest,
-        proposals: persisted,
+        proposals: finalProposals,
+        autoApplied,
         run: finishedRun,
       };
     } catch (error) {
@@ -1013,7 +1063,7 @@ export class AgentOrchestrator {
 
         const existingCommits = this.repo.listWikiCommits(userId);
         const gitCommit = await this.wikiStore.commitChanges({
-          summary: `[反刍整理] ${compileRes.commitSummary}`,
+          summary: `[自动反刍] ${compileRes.commitSummary}`,
           existingCommits,
         });
 
@@ -1021,7 +1071,7 @@ export class AgentOrchestrator {
           userId,
           briefingId: null,
           commitHash: gitCommit.commitHash,
-          summary: `[反刍整理] ${compileRes.commitSummary}`,
+          summary: `[自动反刍] ${compileRes.commitSummary}`,
           changedFiles: gitCommit.changedFiles,
           cardIds: [],
         });
@@ -1126,6 +1176,19 @@ export class AgentOrchestrator {
     }
   }
 
+  /** 安全尝试自动编译简报中已批准入库的卡片（失败时保留 approved 状态供后续编译，绝不阻断上游蒸馏/划词） */
+  private async tryAutoCompileBriefing(
+    userId: string,
+    briefingId: string,
+  ): Promise<DailyBriefing | null> {
+    try {
+      const res = await this.submitBriefingReview(userId, briefingId, {});
+      return res.briefing;
+    } catch {
+      return null;
+    }
+  }
+
   /** 创建把步骤实时落库到 agent_run_steps 的追踪记录器 */
   private createDbTraceRecorder(runId: string): TraceRecorder {
     let stepIndex = 0;
@@ -1136,4 +1199,12 @@ export class AgentOrchestrator {
       },
     };
   }
+}
+
+/** Phase 10B：非 career 履历目录且无敏感词告警的卡片默认自动编译入库 */
+function isCardEligibleForAutoCompile(card: {
+  category: string;
+  redactionWarnings: string[];
+}): boolean {
+  return card.category !== 'career' && card.redactionWarnings.length === 0;
 }

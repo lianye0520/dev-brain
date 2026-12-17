@@ -9,8 +9,10 @@ import type {
   AdoptEvolutionRulesRequest,
   AgentProbeResponse,
   AgentRun,
+  AgentRunStatus,
   AgentRunType,
   AppSettings,
+  AutonomousDigestResponse,
   BriefingCalendarResponse,
   CardCategory,
   CardRewriteRequest,
@@ -98,6 +100,7 @@ export interface DreamingRunResponse {
     recentCareerPaths: string[];
   };
   proposals: DreamingProposal[];
+  autoApplied?: ApplyDreamingProposalsResponse | null;
   run: AgentRun;
 }
 
@@ -276,8 +279,14 @@ export class DevBrainApiClient {
     return this.request<{ content: string }>('/api/wiki/log');
   }
 
-  listWikiCommits() {
-    return this.request<{ commits: WikiCommitRecord[] }>('/api/wiki/commits');
+  listWikiCommits(params: { limit?: number; offset?: number } = {}) {
+    const qs = new URLSearchParams();
+    if (params.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params.offset !== undefined) qs.set('offset', String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return this.request<{ commits: WikiCommitRecord[]; hasMore?: boolean }>(
+      `/api/wiki/commits${suffix}`,
+    );
   }
 
   getWikiCommitDiff(hash: string) {
@@ -293,12 +302,27 @@ export class DevBrainApiClient {
     );
   }
 
-  listRuns(params: { runType?: AgentRunType; limit?: number } = {}) {
+  listRuns(
+    params: {
+      runType?: AgentRunType;
+      status?: AgentRunStatus;
+      limit?: number;
+      offset?: number;
+    } = {},
+  ) {
     const qs = new URLSearchParams();
     if (params.runType) qs.set('runType', params.runType);
+    if (params.status) qs.set('status', params.status);
     if (params.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params.offset !== undefined) qs.set('offset', String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return this.request<{ runs: AgentRun[] }>(`/api/runs${suffix}`);
+    return this.request<{ runs: AgentRun[]; hasMore?: boolean }>(
+      `/api/runs${suffix}`,
+    );
+  }
+
+  getAutonomousDigest() {
+    return this.request<AutonomousDigestResponse>('/api/digest/autonomous');
   }
 
   getRun(runId: string) {
