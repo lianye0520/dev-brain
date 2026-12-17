@@ -30,6 +30,27 @@ type RunStatusFilter = 'all' | AgentRunStatus;
 
 const COLLAPSE_THRESHOLD = 160;
 
+const STEP_NAME_LABELS: Record<string, string> = {
+  'distill.chunk': '会话分块切片',
+  'distill.triage': '价值初筛与去噪',
+  'distill.triage.auto_intercepted': '自进化规则拦截',
+  'distill.abstract': '提炼结构化知识卡',
+  'clip.extract': '网页划词结构化提炼',
+  'wiki_compile.cluster_plan': '按主题聚类规划编译',
+  'wiki_compile.llm_turn': 'Wiki 编译思考与决策',
+  'wiki_compile.tool_call': '执行 Wiki 文件操作',
+  'dreaming.graph_scan': '扫描 Wiki 知识图谱',
+  'dreaming.inspect_turn': '反刍巡检分析',
+  'dreaming.tool_call': '执行反刍检索工具',
+  'dreaming.synthesize_proposals': '生成反刍整理提案',
+  'preference_evolution.skip_insufficient_samples': '样本不足，跳过偏好进化',
+  'preference_evolution.analyze': '分析审阅反馈与提炼偏好',
+};
+
+function formatStepName(stepName: string): string {
+  return STEP_NAME_LABELS[stepName] ?? stepName;
+}
+
 export function RunsPage({ client, onNotify }: RunsPageProps) {
   const [runFilter, setRunFilter] = useState<RunTypeFilter>('all');
   const [statusFilter, setStatusFilter] = useState<RunStatusFilter>('all');
@@ -310,11 +331,13 @@ export function RunsPage({ client, onNotify }: RunsPageProps) {
                             <span className="font-mono text-zinc-400 tabular-nums">
                               #{step.stepIndex + 1}
                             </span>
-                            <span>{step.stepName}</span>
+                            <span title={step.stepName}>
+                              {formatStepName(step.stepName)}
+                            </span>
                             {step.stepName ===
                               'distill.triage.auto_intercepted' && (
                               <span className="px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200/80 text-[11px] font-medium">
-                                自进化规则拦截
+                                已自动跳过
                               </span>
                             )}
                             {step.toolName && (
