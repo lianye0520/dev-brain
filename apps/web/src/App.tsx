@@ -115,6 +115,8 @@ export function App() {
           onSettingsUpdated={handleSettingsUpdated}
           onNotify={notify}
           onNavigateWiki={() => setActiveTab('wiki')}
+          onNavigateCapture={() => setActiveTab('capture')}
+          onNavigateSettings={() => setActiveTab('settings')}
         />
       )}
       {activeTab === 'capture' && (

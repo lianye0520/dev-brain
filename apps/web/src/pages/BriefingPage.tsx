@@ -14,8 +14,10 @@ import {
   CaretLeft,
   CaretRight,
   CheckCircle,
+  GearSix,
   GitCommit,
   MagnifyingGlass,
+  NotePencil,
   Robot,
   Sparkle,
   X,
@@ -46,6 +48,8 @@ interface BriefingPageProps {
   onSettingsUpdated?: (settings: AppSettings) => void;
   onNotify: (notice: ToastNotice) => void;
   onNavigateWiki: () => void;
+  onNavigateCapture?: () => void;
+  onNavigateSettings?: () => void;
 }
 
 type StatusFilter = 'all' | 'pending' | 'selected' | 'discarded';
@@ -77,6 +81,8 @@ export function BriefingPage({
   onSettingsUpdated,
   onNotify,
   onNavigateWiki,
+  onNavigateCapture,
+  onNavigateSettings,
 }: BriefingPageProps) {
   const [selectedDate, setSelectedDate] = useState<string>(() =>
     getTodayDateString(),
@@ -681,16 +687,105 @@ export function BriefingPage({
           ))}
         </div>
       ) : !briefing ? (
-        <div className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50/40 p-9 text-center">
-          <p className="text-sm font-medium text-zinc-700">
-            {selectedDate} 还没有生成简报
-          </p>
-          <p className="text-xs text-zinc-500 mt-1.5 max-w-md mx-auto leading-relaxed">
-            {selectedCalendarDay && selectedCalendarDay.pendingSegmentCount > 0
-              ? `${selectedDate} 已采集 ${selectedCalendarDay.pendingSegmentCount} 段对话，点击右上角「生成 ${selectedDate.slice(5)} 简报」即可单独蒸馏这一天。`
-              : '确保本地采集器已同步 Codex / Gemini / Trae CN / WorkBuddy 日志，或者去「快捷投喂」贴一条学习笔记，然后点击右上角生成这一天的简报。'}
-          </p>
-        </div>
+        calendarDays.length === 0 ? (
+          <section className="rounded-2xl border border-zinc-200/90 bg-white p-6 sm:p-8 shadow-xs space-y-6">
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200/80 px-2.5 py-0.5 text-[11px] font-medium text-emerald-800">
+                <Sparkle size={13} weight="fill" />
+                欢迎使用 DevBrain
+              </div>
+              <h2 className="text-lg font-semibold tracking-tight text-zinc-950">
+                3 步跑通你的个人 AI 知识大脑
+              </h2>
+              <p className="text-xs sm:text-sm text-zinc-500 max-w-2xl leading-relaxed">
+                DevBrain 会自动采集你的 Coding Agent 对话与网页划词，默认将无敏感告警的通用技术笔记编译进本地 Git Wiki，只把履历里程碑与安全告警留给你拍板。
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+              <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/50 p-4 flex flex-col justify-between gap-3">
+                <div className="space-y-1.5">
+                  <div className="text-xs font-mono font-semibold text-emerald-700">
+                    STEP 01
+                  </div>
+                  <div className="text-sm font-semibold text-zinc-900">
+                    确认模型与知识目录
+                  </div>
+                  <p className="text-xs text-zinc-500 leading-relaxed">
+                    在 <code className="font-mono text-zinc-700">.env</code> 或部署环境变量中配置 LLM API Key，并在设置页按需调整知识大目录、定时任务与推送通知。
+                  </p>
+                </div>
+                {onNavigateSettings && (
+                  <button
+                    type="button"
+                    onClick={onNavigateSettings}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50 transition cursor-pointer"
+                  >
+                    <GearSix size={14} />
+                    前往系统设置
+                  </button>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/50 p-4 flex flex-col justify-between gap-3">
+                <div className="space-y-1.5">
+                  <div className="text-xs font-mono font-semibold text-emerald-700">
+                    STEP 02
+                  </div>
+                  <div className="text-sm font-semibold text-zinc-900">
+                    接入任意一条数据来源
+                  </div>
+                  <p className="text-xs text-zinc-500 leading-relaxed">
+                    启动本机采集器自动同步 Claude Code / Codex / Gemini / Trae / Antigravity / WorkBuddy，或使用浏览器插件划词，也可以先手工投喂一条笔记。
+                  </p>
+                </div>
+                {onNavigateCapture && (
+                  <button
+                    type="button"
+                    onClick={onNavigateCapture}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50 transition cursor-pointer"
+                  >
+                    <NotePencil size={14} />
+                    去快捷投喂试试
+                  </button>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/50 p-4 flex flex-col justify-between gap-3">
+                <div className="space-y-1.5">
+                  <div className="text-xs font-mono font-semibold text-emerald-700">
+                    STEP 03
+                  </div>
+                  <div className="text-sm font-semibold text-zinc-900">
+                    一键蒸馏与 Wiki 事后审计
+                  </div>
+                  <p className="text-xs text-zinc-500 leading-relaxed">
+                    点击右上角「生成今日简报」即可体验自动蒸馏入库；随时进入 Wiki 查看 Markdown 词条（亦可用 Obsidian 直接打开仓库目录）或一键回滚任意提交。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onNavigateWiki}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100/70 transition cursor-pointer"
+                >
+                  <BookOpenText size={14} />
+                  预览 Wiki 知识库
+                </button>
+              </div>
+            </div>
+          </section>
+        ) : (
+          <div className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50/40 p-9 text-center">
+            <p className="text-sm font-medium text-zinc-700">
+              {selectedDate} 还没有生成简报
+            </p>
+            <p className="text-xs text-zinc-500 mt-1.5 max-w-md mx-auto leading-relaxed">
+              {selectedCalendarDay && selectedCalendarDay.pendingSegmentCount > 0
+                ? `${selectedDate} 已采集 ${selectedCalendarDay.pendingSegmentCount} 段对话，点击右上角「生成 ${selectedDate.slice(5)} 简报」即可单独蒸馏这一天。`
+                : '确保本地采集器已同步本地 Coding Agent 日志，或者去「快捷投喂」贴一条学习笔记，然后点击右上角生成这一天的简报。'}
+            </p>
+          </div>
+        )
       ) : (
         <>
           {/* 去盒化编辑感概览条 + 审阅状态与搜索栏 + Agent/主题多维筛选 */}
