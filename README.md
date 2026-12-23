@@ -76,7 +76,7 @@ flowchart LR
 
 ```bash
 # 1. 克隆仓库并准备环境变量
-git clone https://github.com/your-org/dev-brain.git
+git clone https://github.com/lianye0520/dev-brain.git
 cd dev-brain
 cp .env.example .env
 ```
