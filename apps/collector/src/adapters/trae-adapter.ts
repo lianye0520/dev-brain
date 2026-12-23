@@ -174,7 +174,7 @@ function toCleanStringList(value: unknown): string[] {
 }
 
 /**
- * 从 Trae 目录名（如 -Users-lianzitao-project-invest-cockpit--p2-e3a6...）提取工程名；
+ * 从 Trae 目录名（如 -Users-alice-project-demo-app--p2-e3a6...）提取工程名；
  * 若目录原名全为中文而被 Trae 编码成连续短横线，则安全回退为 undefined。
  */
 export function extractTraeProjectName(dirName: string): string | undefined {

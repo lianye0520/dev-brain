@@ -180,7 +180,7 @@ export function extractWorkBuddyUserText(raw: string): string {
 
 function projectNameFromCwd(cwd: string): string | undefined {
   const normalized = path.resolve(cwd);
-  // 忽略纯家目录路径（如 /Users/lianzitao）以及 WorkBuddy 自动生成的纯时间戳临时目录
+  // 忽略纯家目录路径（如 /Users/alice）以及 WorkBuddy 自动生成的纯时间戳临时目录
   if (/^\/Users\/[^/]+$/.test(normalized) || normalized === '/') {
     return undefined;
   }
