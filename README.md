@@ -2,7 +2,7 @@
 
 > 面向 AI 时代开发者的**自治型个人工程知识大脑（LLM-Wiki）与履历沉淀引擎**。
 
-每天你和 Coding Agent（Codex / Gemini CLI / Antigravity / Trae CN / WorkBuddy 等）解决大量真实工程问题，或者在网页/文档里划选高频技术八股，但这些高价值上下文大多在对话结束后彻底沉底。
+每天你和 Coding Agent（Codex / Gemini CLI / Antigravity / Trae CN / WorkBuddy 等）解决大量真实工程问题，或者在技术文章与文档里划选有价值的知识，但这些高价值上下文大多在对话结束后彻底沉底。
 
 **DevBrain** 在后台自动采集对话日志与网页划词，经过本地硬脱敏、滚动记忆压缩与语义提炼，由 Tool-Use Agent 持续编译维护一座**纯 Markdown + Git 版本管理的个人 LLM-Wiki**——无敏感告警的通用知识**默认自动入库与夜间自动反刍整理**，你只需对少数关键履历里程碑拍板，或通过「24 小时自治战报 + Git Diff + 一键 `git revert`」轻松事后审计。
 
@@ -22,7 +22,7 @@
 ## 核心特性
 
 - **多源自动采集与本地硬脱敏**：本机采集器后台监听 Codex、Gemini CLI / Antigravity、Trae CN、WorkBuddy 会话日志，上报前在本地完成密钥/Token/内网地址硬脱敏，蒸馏完成后自动清空数据库 `raw_payload`。
-- **浏览器划词快车道 + 智能拆卡**：配套 Chrome/Edge 划词插件（带二次确认防误触），跳过聊天降噪直达结构化提炼；同主题自动聚合成 1 张专题卡，**一次性划选多道无关八股自动拆分为多张独立卡片**并按主题分簇编译。
+- **浏览器划词快车道 + 智能拆卡**：配套 Chrome/Edge 划词插件（带二次确认防误触），跳过聊天降噪直达结构化提炼；同主题自动聚合成 1 张专题卡，**一次性划选多个不同主题的知识点自动拆分为多张独立卡片**并按主题分簇编译。
 - **默认自治 + 事后 Git 审计**：
   - 无敏感词告警的非 `career` 通用技术卡片**默认自动编译入库**；
   - `career` 履历卡片与触发 `redactionWarnings` 的卡片自动转入待审队列，保留人工拍板与 `userNote` 最高权重补充；
@@ -63,8 +63,6 @@ flowchart LR
   S4 --> S5
   S5 --> S6
 ```
-
-> 想深入了解本项目的 Agent 架构（滑动记忆压缩、Directory-as-Prompt、Inbox 持久化租约状态机、Harness 确定性护栏等），请阅读架构长文：[Agent 与 LLM-Wiki 核心架构指南](./docs/architecture/agent-and-llm-wiki-guide.md)。
 
 ---
 
@@ -162,7 +160,7 @@ dev-brain/
 │   ├── collector/     # 本机 Coding Agent 会话增量采集守护进程与本地硬脱敏
 │   └── extension/     # Chrome / Edge 浏览器划词快车道扩展
 ├── scripts/           # macOS 一键启动器与浏览器插件打包脚本
-├── docs/              # 架构深读指南、产品设计文档与迭代计划
+├── docs/              # 产品设计文档与迭代计划
 ├── Dockerfile         # 多阶段生产构建镜像
 └── docker-compose.yml # 单端口一键部署编排
 ```
