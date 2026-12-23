@@ -160,7 +160,6 @@ dev-brain/
 │   ├── collector/     # 本机 Coding Agent 会话增量采集守护进程与本地硬脱敏
 │   └── extension/     # Chrome / Edge 浏览器划词快车道扩展
 ├── scripts/           # macOS 一键启动器与浏览器插件打包脚本
-├── docs/              # 产品设计文档与迭代计划
 ├── Dockerfile         # 多阶段生产构建镜像
 └── docker-compose.yml # 单端口一键部署编排
 ```

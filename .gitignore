@@ -8,4 +8,4 @@ data/
 coverage/
 *.tsbuildinfo
 .vite/
-docs/architecture/
+docs/
