@@ -23,6 +23,7 @@ import {
   DistillationPipeline,
   DreamingInspectorAgent,
   extractClipCard,
+  extractClipCards,
   InMemoryTraceRecorder,
   rewriteCardAndProposeRules,
   runPreferenceEvolutionAnalysis,
@@ -1073,16 +1074,21 @@ describe('@devbrain/ai-core', () => {
         onStructured: async (params) => {
           structuredCalls += 1;
           capturedSystem = params.system;
-          expect(params.schemaName).toBe('WebClipDraftCard');
+          expect(params.schemaName).toBe('WebClipDraftCards');
           return {
             object: {
-              category: 'knowledge',
-              title: 'Redis 缓存穿透、击穿与雪崩的区别与治理方案',
-              summary: '分别通过布隆过滤器/空值缓存、互斥锁/逻辑过期、随机 TTL 治理三类缓存异常。',
-              contentMd:
-                '## 核心概念\n\n- **缓存穿透**：查询不存在的数据直击 DB。\n- **缓存击穿**：热点 key 过期瞬间并发穿透。',
-              tags: ['#Redis', 'Cache', 'redis'],
-              redactionWarnings: [],
+              cards: [
+                {
+                  category: 'knowledge',
+                  title: 'Redis 缓存穿透、击穿与雪崩的区别与治理方案',
+                  summary:
+                    '分别通过布隆过滤器/空值缓存、互斥锁/逻辑过期、随机 TTL 治理三类缓存异常。',
+                  contentMd:
+                    '## 核心概念\n\n- **缓存穿透**：查询不存在的数据直击 DB。\n- **缓存击穿**：热点 key 过期瞬间并发穿透。',
+                  tags: ['#Redis', 'Cache', 'redis'],
+                  redactionWarnings: [],
+                },
+              ],
             },
             usage: { inputTokens: 220, outputTokens: 130 },
           };
@@ -1121,6 +1127,63 @@ describe('@devbrain/ai-core', () => {
       );
       expect(trace.getSteps()).toHaveLength(1);
       expect(trace.getSteps()[0]?.stepName).toBe('clip.extract');
+    });
+
+    it('extractClipCards splits unrelated topics into separate cards while preserving source attribution', async () => {
+      const gateway = new MockLlmGateway({
+        onStructured: async (params) => {
+          expect(params.schemaName).toBe('WebClipDraftCards');
+          expect(params.system).toContain('跨无关主题自动拆多卡');
+          return {
+            object: {
+              cards: [
+                {
+                  category: 'knowledge',
+                  title: 'Redis 缓存雪崩治理方案',
+                  summary: '通过随机 TTL、多级缓存和熔断降级防止雪崩。',
+                  contentMd: '## 雪崩原因\n\n大量 key 同时过期。',
+                  tags: ['redis', 'cache'],
+                  redactionWarnings: [],
+                },
+                {
+                  category: 'knowledge',
+                  title: 'MySQL 索引下推（ICP）优化原理',
+                  summary: '在存储引擎层提前过滤非主键条件，减少回表次数。',
+                  contentMd: '## 原理\n\n联合索引过滤下推至 InnoDB。',
+                  tags: ['mysql', 'innodb'],
+                  redactionWarnings: [],
+                },
+              ],
+            },
+            usage: { inputTokens: 320, outputTokens: 210 },
+          };
+        },
+      });
+
+      const trace = new InMemoryTraceRecorder();
+      const res = await extractClipCards({
+        text: '1. Redis 缓存雪崩怎么防？\n2. MySQL 索引下推是什么？',
+        url: 'https://example.feishu.cn/docx/mixed-bagu',
+        pageTitle: '后端综合面试题',
+        briefingDate: '2026-12-23',
+        sourceRef: {
+          segmentId: 'seg-clip-multi',
+          source: 'web_clip',
+          externalSessionId: 'clip-multi-1',
+          capturedAt: '2026-12-23T09:00:00.000Z',
+          url: 'https://example.feishu.cn/docx/mixed-bagu',
+          pageTitle: '后端综合面试题',
+        },
+        gateway,
+        trace,
+      });
+
+      expect(res.cards).toHaveLength(2);
+      expect(res.cards[0]?.tags).toEqual(['redis', 'cache']);
+      expect(res.cards[1]?.tags).toEqual(['mysql', 'innodb']);
+      expect(res.cards[0]?.contentMd).toContain('https://example.feishu.cn/docx/mixed-bagu');
+      expect(res.cards[1]?.contentMd).toContain('https://example.feishu.cn/docx/mixed-bagu');
+      expect(trace.getSteps()[0]?.outputSummary).toContain('共拆解提炼 2 张卡片');
     });
 
     it('clusters related cards by category, shared tags, and title keywords while scaling compiler budget', () => {

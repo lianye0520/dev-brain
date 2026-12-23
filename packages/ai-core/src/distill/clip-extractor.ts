@@ -1,8 +1,10 @@
 /**
- * 浏览器划词快车道单卡提炼器（Clip Fast-Track Extractor，Phase 6G）。
+ * 浏览器划词快车道智能提炼器（Clip Fast-Track Extractor，Phase 6G / v1.3 智能拆卡升级）。
  * 与聊天会话蒸馏流水线不同，划词文本已经经过用户主动筛选，因此直接跳过聊天降噪（Triage），
- * 单次调用大模型按现有知识大目录（Directory-as-Prompt）全自动归类、规范打标并结构化为 1 张草稿卡片，
- * 尤其针对八股问答、技术博客摘录与飞书笔记保留核心原理、易错坑点与原文出处链接。
+ * 单次调用大模型按现有知识大目录（Directory-as-Prompt）自动识别主题边界：
+ * - 同主题内容聚合为 1 张结构化专题卡片；
+ * - 明显无关的多个专题（例如一口气划选 Redis + MySQL + TCP 多道八股题）自动拆分为 2~8 张独立草稿卡片，
+ *   各自匹配目录与规范化标签，供后续分簇编译准确落位到各自的 Wiki 词条。
  */
 import { z } from 'zod';
 import {
@@ -70,6 +72,19 @@ export function createClipCardSchema(allowedSlugs: string[]) {
   });
 }
 
+/** 根据当前活跃大目录动态构建智能拆卡 Zod 契约（同主题聚合成 1 张，多无关主题拆分为多张，上限 8 张） */
+export function createClipCardsSchema(allowedSlugs: string[]) {
+  return z.object({
+    cards: z
+      .array(createClipCardSchema(allowedSlugs))
+      .min(1)
+      .max(8)
+      .describe(
+        '按主题边界整理出的 1~8 张结构化卡片：同一专题合并为 1 张，明显无关的不同技术主题拆分为多张独立卡片',
+      ),
+  });
+}
+
 /** 构建划词快车道系统提示词（按 Directory-as-Prompt 动态生成） */
 export function buildClipExtractorSystemPrompt(
   categories: KnowledgeCategoryConfig[],
@@ -90,7 +105,12 @@ export function buildClipExtractorSystemPrompt(
   const styleGuide = formatBriefingStylePrompt(briefingStyle);
 
   return `你是 DevBrain 的划词知识整理专家。
-用户正在浏览技术博客、面试八股或飞书文档，并主动划选了一段高价值学习内容，希望立刻沉淀为 1 张结构清晰、便于复盘和后续聚合编译进 Wiki 的草稿卡片。
+用户正在浏览技术博客、面试八股或飞书文档，并主动划选了一段高价值学习内容，希望立刻沉淀为结构清晰、便于复盘和后续聚合编译进 Wiki 的草稿卡片。
+
+【智能拆卡与主题聚合铁律】
+1. **同主题聚合为 1 张**：如果划选内容围绕同一个技术专题（例如多道同属 Redis 缓存/持久化/集群的八股题，或一篇完整文章的多个小节），请整理合并为 **1 张** 体系化卡片，不要过度拆碎。
+2. **跨无关主题自动拆多卡**：如果用户一次性划选了多个明显不相关的知识点或面试题（例如同时包含 Redis 缓存雪崩、MySQL 索引下推、TCP 三次握手），**务必按独立主题拆分为多张卡片（最多 8 张）**，每张卡片各自选择最匹配的 category 和专属 tags，避免大杂烩污染知识分类。
+3. 每张卡片都必须完整保留对应原文的核心事实、原理细节与结论，不要因为拆卡而丢弃要点。
 
 【脱敏与抽象铁律（最高优先级）】
 1. 绝不原样输出疑似公司内部项目代号、私有业务表名、内网地址或密钥；若文本中出现可疑敏感信息，请抽象替换并将可疑词条填入 redactionWarnings。
@@ -125,18 +145,26 @@ export interface ExtractClipCardParams {
   trace: TraceRecorder;
 }
 
+export interface ExtractClipCardsResult {
+  cards: DraftCardCandidate[];
+  usage: TokenUsage;
+  modelId: string;
+}
+
 export interface ExtractClipCardResult {
   card: DraftCardCandidate;
+  cards: DraftCardCandidate[];
   usage: TokenUsage;
   modelId: string;
 }
 
 /**
- * 跳过 Triage 直接将用户划选文本提炼成 1 张结构化 DraftCardCandidate。
+ * 跳过 Triage 直接将用户划选文本智能提炼为 1~8 张结构化 DraftCardCandidate：
+ * 同主题自动合并为 1 张，多无关主题自动拆分为多张独立卡片。
  */
-export async function extractClipCard(
+export async function extractClipCards(
   params: ExtractClipCardParams,
-): Promise<ExtractClipCardResult> {
+): Promise<ExtractClipCardsResult> {
   const {
     text,
     url,
@@ -171,34 +199,35 @@ export async function extractClipCard(
       role: 'smart',
       system: buildClipExtractorSystemPrompt(activeCategories, briefingStyle),
       prompt,
-      schema: createClipCardSchema(allowedSlugs),
-      schemaName: 'WebClipDraftCard',
+      schema: createClipCardsSchema(allowedSlugs),
+      schemaName: 'WebClipDraftCards',
     });
 
-    // 合并并规范化去重标签（保留 hintTags）
-    const normalizedTags = deduplicateTags([
-      ...object.tags,
-      ...hintTags,
-    ]);
+    const cards: DraftCardCandidate[] = object.cards.map((rawCard) => {
+      const normalizedTags = deduplicateTags([...rawCard.tags, ...hintTags]);
 
-    // 若携带原文 URL 且正文尚未包含出处链接，在末尾附加轻量引用行以便入库 Wiki 后可溯源
-    let contentMd = object.contentMd.trim();
-    if (url && !contentMd.includes(url)) {
-      const sourceLabel = pageTitle?.trim() || url;
-      contentMd = `${contentMd}\n\n> 来源：[${sourceLabel}](${url})`;
-    }
+      let contentMd = rawCard.contentMd.trim();
+      if (url && !contentMd.includes(url)) {
+        const sourceLabel = pageTitle?.trim() || url;
+        contentMd = `${contentMd}\n\n> 来源：[${sourceLabel}](${url})`;
+      }
 
-    const card: DraftCardCandidate = {
-      category: object.category,
-      title: object.title.trim(),
-      summary: object.summary.trim(),
-      contentMd,
-      tags: normalizedTags,
-      sourceRefs: [sourceRef],
-      redactionWarnings: object.redactionWarnings
-        .map((w) => w.trim())
-        .filter(Boolean),
-    };
+      return {
+        category: rawCard.category,
+        title: rawCard.title.trim(),
+        summary: rawCard.summary.trim(),
+        contentMd,
+        tags: normalizedTags,
+        sourceRefs: [sourceRef],
+        redactionWarnings: rawCard.redactionWarnings
+          .map((w) => w.trim())
+          .filter(Boolean),
+      };
+    });
+
+    const summaryList = cards
+      .map((c) => `[${c.category}] ${c.title}`)
+      .join('；');
 
     await trace.recordStep({
       stepName: 'clip.extract',
@@ -207,7 +236,7 @@ export async function extractClipCard(
         `${pageTitle ? `[${pageTitle}] ` : ''}${text.slice(0, 140)}`,
       ),
       outputSummary: summarizeText(
-        `[${card.category}] ${card.title} (tags: ${card.tags.join(', ')})`,
+        `共拆解提炼 ${cards.length} 张卡片：${summaryList}`,
       ),
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,
@@ -215,7 +244,7 @@ export async function extractClipCard(
       status: 'succeeded',
     });
 
-    return { card, usage, modelId };
+    return { cards, usage, modelId };
   } catch (error) {
     await trace.recordStep({
       stepName: 'clip.extract',
@@ -231,6 +260,21 @@ export async function extractClipCard(
     });
     throw error;
   }
+}
+
+/**
+ * 兼容包装：返回首张卡片同时透出完整 cards 列表。
+ */
+export async function extractClipCard(
+  params: ExtractClipCardParams,
+): Promise<ExtractClipCardResult> {
+  const result = await extractClipCards(params);
+  return {
+    card: result.cards[0]!,
+    cards: result.cards,
+    usage: result.usage,
+    modelId: result.modelId,
+  };
 }
 
 function deduplicateTags(rawTags: string[]): string[] {

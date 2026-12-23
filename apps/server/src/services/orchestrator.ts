@@ -13,7 +13,7 @@ import {
   computeCompilerBudget,
   DistillationPipeline,
   DreamingInspectorAgent,
-  extractClipCard,
+  extractClipCards,
   rewriteCardAndProposeRules,
   runPreferenceEvolutionAnalysis,
   summarizeText,
@@ -611,6 +611,8 @@ export class AgentOrchestrator {
         deduplicated: true,
         briefingDate: existing.record.briefingDate,
         cardId: existing.record.cardId,
+        cardIds: existing.record.cardIds,
+        cardCount: existing.record.cardCount,
         cardTitle: existing.record.cardTitle,
         category: existing.record.category,
         errorMessage: existing.record.errorMessage,
@@ -634,6 +636,8 @@ export class AgentOrchestrator {
         snippet,
         autoApprove: request.autoApprove,
         cardId: null,
+        cardIds: [],
+        cardCount: 0,
         cardTitle: null,
         category: null,
         errorMessage: null,
@@ -666,6 +670,8 @@ export class AgentOrchestrator {
       deduplicated: false,
       briefingDate: entry.record.briefingDate,
       cardId: entry.record.cardId,
+      cardIds: entry.record.cardIds,
+      cardCount: entry.record.cardCount,
       cardTitle: entry.record.cardTitle,
       category: entry.record.category,
       errorMessage: entry.record.errorMessage,
@@ -716,7 +722,7 @@ export class AgentOrchestrator {
       const externalSessionId = `clip-${targetDate}-${entry.contentHash.slice(0, 12)}`;
       const provisionalSegId = crypto.randomUUID();
 
-      const extracted = await extractClipCard({
+      const extracted = await extractClipCards({
         text: request.text.trim(),
         url: request.url,
         pageTitle: request.pageTitle,
@@ -770,7 +776,6 @@ export class AgentOrchestrator {
         targetDate,
         'empty',
       );
-      const cardId = crypto.randomUUID();
       const sourceRef = {
         segmentId: realSegmentId,
         source: 'web_clip' as const,
@@ -780,27 +785,31 @@ export class AgentOrchestrator {
         ...(request.pageTitle ? { pageTitle: request.pageTitle } : {}),
       };
 
-      const autoCompileEligible = isCardEligibleForAutoCompile(extracted.card);
-      const shouldApprove = request.autoApprove || autoCompileEligible;
+      const cardInputs = extracted.cards.map((card) => {
+        const autoCompileEligible = isCardEligibleForAutoCompile(card);
+        const shouldApprove = request.autoApprove || autoCompileEligible;
+        return {
+          id: crypto.randomUUID(),
+          briefingId: briefing.id,
+          userId,
+          category: card.category,
+          title: card.title,
+          summary: card.summary,
+          contentMd: card.contentMd,
+          tags: card.tags,
+          sourceRefs: [sourceRef],
+          redactionWarnings: card.redactionWarnings,
+          reviewStatus: shouldApprove
+            ? ('approved' as const)
+            : ('pending' as const),
+          autoCompileEligible,
+        };
+      });
 
       this.repo.appendCardsToBriefing(
         userId,
         briefing.id,
-        [
-          {
-            id: cardId,
-            briefingId: briefing.id,
-            userId,
-            category: extracted.card.category,
-            title: extracted.card.title,
-            summary: extracted.card.summary,
-            contentMd: extracted.card.contentMd,
-            tags: extracted.card.tags,
-            sourceRefs: [sourceRef],
-            redactionWarnings: extracted.card.redactionWarnings,
-            reviewStatus: shouldApprove ? 'approved' : 'pending',
-          },
-        ],
+        cardInputs.map(({ autoCompileEligible: _eligible, ...rest }) => rest),
         briefing.overview ?? '今日已通过浏览器划词收录结构化学习卡片。',
       );
 
@@ -811,15 +820,22 @@ export class AgentOrchestrator {
         durationMs: Date.now() - startedMs,
       });
 
-      // Phase 10B：无敏感告警的非 career 划词卡片默认自动编译进 Wiki
-      if (autoCompileEligible) {
+      // Phase 10B：无敏感告警的非 career 划词卡片默认自动编译进 Wiki（多张独立主题自动分簇编译）
+      if (cardInputs.some((c) => c.autoCompileEligible)) {
         await this.tryAutoCompileBriefing(userId, briefing.id);
       }
 
+      const firstCard = cardInputs[0];
+      const cardIds = cardInputs.map((c) => c.id);
       entry.record.status = 'succeeded';
-      entry.record.cardId = cardId;
-      entry.record.cardTitle = extracted.card.title;
-      entry.record.category = extracted.card.category;
+      entry.record.cardId = firstCard?.id ?? null;
+      entry.record.cardIds = cardIds;
+      entry.record.cardCount = cardIds.length;
+      entry.record.cardTitle =
+        cardInputs.length > 1 && firstCard
+          ? `${firstCard.title} 等 ${cardInputs.length} 张`
+          : (firstCard?.title ?? null);
+      entry.record.category = firstCard?.category ?? null;
       entry.record.finishedAt = this.getNow().toISOString();
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error);

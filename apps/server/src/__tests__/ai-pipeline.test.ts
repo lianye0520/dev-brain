@@ -723,18 +723,47 @@ describe('Server AI Pipeline end-to-end', () => {
 
     gateway.onStructured = async (params) => {
       callCount += 1;
-      expect(params.schemaName).toBe('WebClipDraftCard');
+      expect(params.schemaName).toBe('WebClipDraftCards');
+      if (callCount === 1) {
+        return {
+          object: {
+            cards: [
+              {
+                category: 'knowledge',
+                title: 'Redis 缓存雪崩与击穿防护 #1',
+                summary: '通过随机 TTL、互斥锁与逻辑过期防止缓存大面积失效。',
+                contentMd:
+                  '## 核心原理\n\n缓存雪崩是大量 key 同时过期。\n\n## 防护方案\n\nTTL 加随机抖动 + 互斥锁。',
+                tags: ['redis', 'cache'],
+                redactionWarnings: [],
+              },
+            ],
+          },
+          usage: { inputTokens: 160, outputTokens: 90 },
+        };
+      }
       return {
         object: {
-          category: callCount === 1 ? 'knowledge' : 'career',
-          title: `Redis 缓存雪崩与击穿防护 #${callCount}`,
-          summary: '通过随机 TTL、互斥锁与逻辑过期防止缓存大面积失效。',
-          contentMd:
-            '## 核心原理\n\n缓存雪崩是大量 key 同时过期。\n\n## 防护方案\n\nTTL 加随机抖动 + 互斥锁。',
-          tags: ['redis', 'cache'],
-          redactionWarnings: [],
+          cards: [
+            {
+              category: 'career',
+              title: 'Redis 持久化架构重构复盘 #2',
+              summary: '线上从纯 RDB 切换到 RDB+AOF 混合持久化，RPO 降至 1 秒内。',
+              contentMd: '## 成果\n\n切换混合持久化后恢复时间与丢数均达标。',
+              tags: ['redis', 'career'],
+              redactionWarnings: [],
+            },
+            {
+              category: 'knowledge',
+              title: 'MySQL MVCC ReadView 机制',
+              summary: '通过 ReadView 与 undo log 版本链实现非锁定一致性读。',
+              contentMd: '## 核心原理\n\nRC 每次查询生成 ReadView，RR 事务首次查询生成。',
+              tags: ['mysql', 'mvcc'],
+              redactionWarnings: ['internal-host-sample'],
+            },
+          ],
         },
-        usage: { inputTokens: 160, outputTokens: 90 },
+        usage: { inputTokens: 210, outputTokens: 140 },
       };
     };
 
@@ -806,17 +835,21 @@ describe('Server AI Pipeline end-to-end', () => {
     const listJson = await listRes.json();
     expect(listJson.jobs).toHaveLength(2);
 
-    // 验证简报中落入 2 张卡片，第一张为 approved，第二张为 pending，且携带原文 URL
+    // 验证简报中落入 3 张卡片（第 1 次单卡 approved，第 2 次跨主题拆出 2 张待审卡片），且均携带原文 URL
     const briefingRes = await app.request('/api/briefings/2026-12-09');
     expect(briefingRes.status).toBe(200);
     const briefing = (await briefingRes.json()).briefing;
-    expect(briefing.cards).toHaveLength(2);
+    expect(briefing.cards).toHaveLength(3);
     expect(briefing.cards[0].reviewStatus).toBe('approved');
     expect(briefing.cards[0].sourceRefs[0]).toMatchObject({
       source: 'web_clip',
       url: 'https://example.feishu.cn/docx/redis-1',
     });
     expect(briefing.cards[1].reviewStatus).toBe('pending');
+    expect(briefing.cards[2].reviewStatus).toBe('pending');
+    expect(listJson.jobs[0].cardCount).toBe(2);
+    expect(listJson.jobs[0].cardIds).toHaveLength(2);
+    expect(listJson.jobs[0].cardTitle).toContain('等 2 张');
 
     // 验证审计分段已置 done 且 rawPayload 清空，不会被晚间蒸馏重复消费
     const segRows = dbHandle.db.select().from(rawSessionSegments).all();
