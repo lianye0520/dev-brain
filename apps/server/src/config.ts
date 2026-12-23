@@ -44,12 +44,34 @@ export interface ServerConfig {
   dbPath: string;
   /** 本地 Git 管理的 LLM-Wiki 仓库目录 */
   wikiDir: string;
+  /** 可选前端静态产物目录（配置且含 index.html 时启用单端口 SPA 静态托管） */
+  webDistDir?: string | undefined;
   /** 采集器上报接口（/api/ingest/*、/api/collector/*）使用的 Bearer Token */
   apiToken: string | undefined;
   /** Web 管理端与 Wiki/配置接口使用的访问口令 */
   webAccessToken: string | undefined;
   /** v1 单用户默认标识，预留用于后续多租户扩展 */
   defaultUserId: string;
+}
+
+function resolveWebDistDir(env: NodeJS.ProcessEnv): string | undefined {
+  const raw = env.WEB_DIST_DIR?.trim();
+  if (raw) {
+    if (raw.toLowerCase() === 'none' || raw.toLowerCase() === 'false') {
+      return undefined;
+    }
+    return path.resolve(raw);
+  }
+  const candidates = [
+    path.resolve(process.cwd(), '../web/dist'),
+    path.resolve(process.cwd(), 'apps/web/dist'),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, 'index.html'))) {
+      return dir;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -66,6 +88,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const dataDir = path.resolve(env.DATA_DIR?.trim() || './data');
   const apiToken = env.API_TOKEN?.trim() || undefined;
   const webAccessToken = env.WEB_ACCESS_TOKEN?.trim() || undefined;
+  const webDistDir = resolveWebDistDir(env);
 
   return {
     port: parsedPort,
@@ -73,6 +96,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     dataDir,
     dbPath: path.join(dataDir, 'devbrain.db'),
     wikiDir: path.join(dataDir, 'wiki-repo'),
+    webDistDir,
     apiToken,
     webAccessToken,
     defaultUserId: 'local',

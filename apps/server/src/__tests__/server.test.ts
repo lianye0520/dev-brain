@@ -35,6 +35,7 @@ async function setupHarness(
     dataDir: dir,
     dbPath: path.join(dir, 'devbrain.db'),
     wikiDir: path.join(dir, 'wiki-repo'),
+    webDistDir: undefined,
     apiToken: undefined,
     webAccessToken: undefined,
     defaultUserId: 'local',
@@ -723,5 +724,65 @@ describe('Server configuration & API integration', () => {
     expect(collectorBySource.codex.sessionFileCount).toBe(12);
     expect(collectorBySource.trae.status).toBe('connected');
     expect(collectorBySource.trae.sessionFileCount).toBe(4);
+  });
+
+  it('serves built web SPA assets with fallback on single port while keeping /api/* JSON 404 and blocking path traversal', async () => {
+    const staticDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'devbrain-web-dist-'),
+    );
+    await fs.mkdir(path.join(staticDir, 'assets'), { recursive: true });
+    await fs.writeFile(
+      path.join(staticDir, 'index.html'),
+      '<!doctype html><html><body>DevBrain SPA</body></html>',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(staticDir, 'assets', 'app.js'),
+      'console.log("devbrain");',
+      'utf8',
+    );
+
+    try {
+      const { app } = await setupHarness({ webDistDir: staticDir });
+
+      // 1. 根路径返回 index.html
+      const rootRes = await app.request('/');
+      expect(rootRes.status).toBe(200);
+      expect(rootRes.headers.get('content-type')).toContain('text/html');
+      expect(await rootRes.text()).toContain('DevBrain SPA');
+
+      // 2. 静态资源正确返回 MIME 与长缓存头
+      const assetRes = await app.request('/assets/app.js');
+      expect(assetRes.status).toBe(200);
+      expect(assetRes.headers.get('content-type')).toContain(
+        'application/javascript',
+      );
+      expect(assetRes.headers.get('cache-control')).toContain('immutable');
+      expect(await assetRes.text()).toContain('devbrain');
+
+      // 3. 前端客户端路由回退到 index.html
+      const spaRes = await app.request('/wiki/knowledge');
+      expect(spaRes.status).toBe(200);
+      expect(await spaRes.text()).toContain('DevBrain SPA');
+
+      // 4. 缺失文件后缀资源返回 404，不误回退 HTML
+      const missingAsset = await app.request('/assets/missing.js');
+      expect(missingAsset.status).toBe(404);
+
+      // 5. 未注册的 /api/* 始终返回 JSON 404
+      const missingApi = await app.request('/api/does-not-exist');
+      expect(missingApi.status).toBe(404);
+      expect(missingApi.headers.get('content-type')).toContain(
+        'application/json',
+      );
+
+      // 6. 路径穿越拦截（WHATWG URL 归一化与原始编码双路径均不得越界读取）
+      const traversalRes = await app.request('/%2e%2e/package.json');
+      expect([400, 404]).toContain(traversalRes.status);
+      const encodedTraversalRes = await app.request('/assets/%2e%2e%2f%2e%2e%2fpackage.json');
+      expect(encodedTraversalRes.status).toBe(400);
+    } finally {
+      await fs.rm(staticDir, { recursive: true, force: true });
+    }
   });
 });

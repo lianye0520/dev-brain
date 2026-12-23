@@ -6,6 +6,8 @@
  * - /api/wiki/*：Wiki 浏览、关键词检索、Commit Diff 查看与一键安全回滚
  * - /api/settings：系统调度、通知渠道与 Git 远端备份配置
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { z, ZodError } from 'zod';
@@ -53,6 +55,36 @@ import {
 } from './services/manual-ingest.js';
 import { AgentOrchestrator } from './services/orchestrator.js';
 import type { WikiStore } from './wiki/wiki-store.js';
+
+const STATIC_MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+};
+
+function getStaticMimeType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  return STATIC_MIME_TYPES[ext] ?? 'application/octet-stream';
+}
+
+function getStaticCacheControl(relPath: string): string {
+  if (relPath.startsWith('assets/')) {
+    return 'public, max-age=31536000, immutable';
+  }
+  return 'no-cache';
+}
 
 const GenerateBriefingBodySchema = z.object({
   date: DateStringSchema.optional(),
@@ -664,6 +696,81 @@ export function createApp(deps: AppDeps): Hono {
     const result = repo.rollbackPreferenceLedger(userId, rawVersion);
     return c.json(result);
   });
+
+  // 未命中的 /api/* 路由始终返回结构化 JSON 404，绝不回退为前端 HTML
+  app.all('/api/*', (c) => {
+    return c.json({ error: `API route not found: ${c.req.path}` }, 404);
+  });
+
+  // Phase 7：单端口静态托管前端 SPA（仅当 config.webDistDir 存在且包含 index.html 时生效）
+  const webDistDir = config.webDistDir ? path.resolve(config.webDistDir) : null;
+  const indexHtmlPath = webDistDir ? path.join(webDistDir, 'index.html') : null;
+  if (webDistDir && indexHtmlPath && fs.existsSync(indexHtmlPath)) {
+    const rootWithSep = webDistDir.endsWith(path.sep)
+      ? webDistDir
+      : `${webDistDir}${path.sep}`;
+
+    app.get('*', (c) => {
+      let decodedPath: string;
+      try {
+        decodedPath = decodeURIComponent(c.req.path);
+      } catch {
+        return c.json({ error: 'Invalid request path' }, 400);
+      }
+
+      if (decodedPath.includes('\0') || decodedPath.includes('..')) {
+        return c.json({ error: 'Invalid request path' }, 400);
+      }
+
+      const relPath = decodedPath.replace(/^\/+/, '');
+      const candidatePath = path.resolve(
+        webDistDir,
+        relPath || 'index.html',
+      );
+      if (
+        candidatePath !== webDistDir &&
+        !candidatePath.startsWith(rootWithSep)
+      ) {
+        return c.json({ error: 'Forbidden path' }, 403);
+      }
+
+      try {
+        if (
+          fs.existsSync(candidatePath) &&
+          fs.statSync(candidatePath).isFile()
+        ) {
+          const content = fs.readFileSync(candidatePath);
+          const normalizedRel = path
+            .relative(webDistDir, candidatePath)
+            .split(path.sep)
+            .join('/');
+          return new Response(content, {
+            status: 200,
+            headers: {
+              'content-type': getStaticMimeType(candidatePath),
+              'cache-control': getStaticCacheControl(normalizedRel),
+            },
+          });
+        }
+      } catch {
+        // 静态文件读取异常时降级到下方 404/SPA 逻辑
+      }
+
+      // 带文件后缀的缺失静态资源直接返回 404，其余前端路由回退到 index.html
+      if (path.extname(relPath)) {
+        return c.json({ error: `Static asset not found: ${c.req.path}` }, 404);
+      }
+
+      const html = fs.readFileSync(indexHtmlPath);
+      return new Response(html, {
+        status: 200,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-cache',
+        },
+      });
+    });
+  }
 
   return app;
 }

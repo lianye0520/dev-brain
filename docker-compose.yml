@@ -1,0 +1,19 @@
+services:
+  devbrain:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: devbrain
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3100}:3100"
+    env_file:
+      - .env
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "3100"
+      DATA_DIR: "/data"
+      WEB_DIST_DIR: "/app/apps/web/dist"
+      TZ: "${TZ:-Asia/Shanghai}"
+    volumes:
+      - ./data:/data

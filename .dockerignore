@@ -1,0 +1,13 @@
+.git
+.env
+.env.local
+node_modules
+**/node_modules
+**/dist
+data
+apps/server/data
+coverage
+.DS_Store
+*.log
+*.tsbuildinfo
+.vite

@@ -74,7 +74,7 @@ async function main(): Promise<void> {
     },
     (info) => {
       console.log(
-        `[devbrain-server] listening on http://${config.host}:${info.port} (dataDir=${config.dataDir})`,
+        `[devbrain-server] listening on http://${config.host}:${info.port} (dataDir=${config.dataDir}${config.webDistDir ? `, webDistDir=${config.webDistDir}` : ''})`,
       );
       scheduler.start();
     },
